@@ -1,7 +1,9 @@
 import {
   ChevronUp,
+  FolderPlus,
   Heart,
   ListMusic,
+  MessageSquare,
   Pause,
   Play,
   Repeat,
@@ -15,9 +17,9 @@ import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import type { PlayMode } from "../types";
-import { coverThumb } from "../utils/image";
 import { QUALITY_META } from "../utils/qualityStyle";
 import { CapsuleSlider } from "./CapsuleSlider";
+import { CoverImage } from "./CoverImage";
 import { QualityMenu } from "./QualityMenu";
 
 function formatTime(secs: number): string {
@@ -58,6 +60,10 @@ export function PlayerBar() {
   const setDetailOpen = usePlayerStore((s) => s.setDetailOpen);
   const likedIds = useLibraryStore((s) => s.likedIds);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const openCollectModal = useLibraryStore((s) => s.openCollectModal);
+  const openCommentDrawer = useLibraryStore((s) => s.openCommentDrawer);
+  const closeCommentDrawer = useLibraryStore((s) => s.closeCommentDrawer);
+  const commentDrawerTrack = useLibraryStore((s) => s.commentDrawerTrack);
 
   const track = snapshot.current_track;
   const isPlaying = snapshot.status === "playing";
@@ -83,12 +89,13 @@ export function PlayerBar() {
             className="group relative h-12 w-12 shrink-0 overflow-hidden rounded-full border-2 border-white bg-zinc-100 shadow-sm disabled:cursor-default"
           >
             {track?.cover_url ? (
-              <img
-                src={coverThumb(track.cover_url, 128)}
+              <CoverImage
+                src={track.cover_url}
+                size={128}
                 alt={track.name}
-                decoding="async"
                 style={{ animationPlayState: isPlaying ? "running" : "paused" }}
                 className="animate-vinyl h-full w-full object-cover"
+                placeholderClassName="h-full w-full"
               />
             ) : null}
             {track && (
@@ -109,18 +116,44 @@ export function PlayerBar() {
                 {track ? track.name : "未在播放"}
               </button>
               {track && (
-                <button
-                  type="button"
-                  onClick={() => void toggleLike(track.id)}
-                  title={isLiked ? "取消喜欢" : "喜欢"}
-                  className={`shrink-0 rounded-full p-0.5 transition active:scale-90 ${
-                    isLiked
-                      ? "text-[#F43F5E] hover:bg-rose-50"
-                      : "text-zinc-400 hover:text-[#F43F5E]"
-                  }`}
-                >
-                  <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void toggleLike(track.id)}
+                    title={isLiked ? "取消喜欢" : "喜欢"}
+                    className={`shrink-0 rounded-full p-0.5 transition active:scale-90 ${
+                      isLiked
+                        ? "text-[#F43F5E] hover:bg-rose-50"
+                        : "text-zinc-400 hover:text-[#F43F5E]"
+                    }`}
+                  >
+                    <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCollectModal([track])}
+                    title="收藏到歌单"
+                    className="shrink-0 rounded-full p-0.5 text-zinc-400 transition hover:text-[#2563EB] active:scale-90"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commentDrawerTrack?.id === track.id
+                        ? closeCommentDrawer()
+                        : openCommentDrawer(track)
+                    }
+                    title="查看评论"
+                    className={`shrink-0 rounded-full p-0.5 transition active:scale-90 ${
+                      commentDrawerTrack?.id === track.id
+                        ? "text-[#2563EB]"
+                        : "text-zinc-400 hover:text-[#2563EB]"
+                    }`}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" />
+                  </button>
+                </>
               )}
             </div>
             <div className="truncate text-[11px] text-[#6B7280]">

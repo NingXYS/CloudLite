@@ -1,9 +1,11 @@
-import { Heart, ListPlus, Play, Plus, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { FolderPlus, Heart, ListPlus, MessageSquare, Play, Plus, RefreshCw } from "lucide-react";
 import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
-import { coverThumb } from "../utils/image";
+import { CoverImage } from "./CoverImage";
 import { EqualizerBars } from "./EqualizerBars";
+import { TrackContextMenu, type TrackContextMenuState } from "./TrackContextMenu";
 
 function formatDuration(ms: number): string {
   const totalSecs = Math.floor(ms / 1000);
@@ -19,8 +21,11 @@ export function DailyRecommendView() {
   const loadDailyRecommend = useLibraryStore((s) => s.loadDailyRecommend);
   const likedIds = useLibraryStore((s) => s.likedIds);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const openCollectModal = useLibraryStore((s) => s.openCollectModal);
+  const openCommentDrawer = useLibraryStore((s) => s.openCommentDrawer);
   const currentTrackId = usePlayerStore((s) => s.snapshot.current_track?.id ?? null);
   const isPlaying = usePlayerStore((s) => s.snapshot.status === "playing");
+  const [contextMenu, setContextMenu] = useState<TrackContextMenuState | null>(null);
 
   const items = dailyRecommend?.tracks ?? [];
   const tracks = items.map((item) => item.track);
@@ -76,8 +81,15 @@ export function DailyRecommendView() {
         </div>
 
         {error && (
-          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600">
-            {error}
+          <div className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void loadDailyRecommend(true)}
+              className="ml-3 shrink-0 rounded-lg bg-white px-2.5 py-1 font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+            >
+              重试
+            </button>
           </div>
         )}
 
@@ -98,6 +110,15 @@ export function DailyRecommendView() {
                 <div
                   key={`${track.id}-${idx}`}
                   onDoubleClick={() => void api.playPlaylist(tracks, idx)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({
+                      track,
+                      x: e.clientX,
+                      y: e.clientY,
+                      onPlay: () => void api.playPlaylist(tracks, idx),
+                    });
+                  }}
                   className={`group flex h-14 items-center justify-between rounded-xl px-3 transition-colors ${
                     isCurrent ? "bg-blue-50/80" : "hover:bg-[#F3F4F6]/80"
                   } ${!track.available ? "opacity-45" : ""}`}
@@ -106,17 +127,13 @@ export function DailyRecommendView() {
                     <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-zinc-400">
                       {isCurrent ? <EqualizerBars playing={isPlaying} /> : idx + 1}
                     </span>
-                    {track.cover_url ? (
-                      <img
-                        src={coverThumb(track.cover_url, 80)}
-                        alt={track.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-9 w-9 shrink-0 rounded-lg bg-zinc-100 object-cover"
-                      />
-                    ) : (
-                      <div className="h-9 w-9 shrink-0 rounded-lg bg-zinc-100" />
-                    )}
+                    <CoverImage
+                      src={track.cover_url}
+                      size={80}
+                      alt={track.name}
+                      className="h-9 w-9 shrink-0 rounded-lg object-cover"
+                      placeholderClassName="h-9 w-9 shrink-0 rounded-lg"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span
@@ -172,6 +189,20 @@ export function DailyRecommendView() {
                       >
                         <ListPlus className="h-3.5 w-3.5" />
                       </button>
+                      <button
+                        onClick={() => openCollectModal([track])}
+                        title="收藏到歌单"
+                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => openCommentDrawer(track)}
+                        title="查看评论"
+                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                     <span className="font-mono-num w-12 text-right text-xs text-zinc-400">
                       {formatDuration(track.duration_ms)}
@@ -183,6 +214,7 @@ export function DailyRecommendView() {
           </div>
         )}
       </div>
+      <TrackContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </main>
   );
 }

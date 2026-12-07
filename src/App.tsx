@@ -1,6 +1,8 @@
 import { useEffect } from "react";
-import { api } from "./api/tauri";
+import { api, events } from "./api/tauri";
 import { AuthModal } from "./components/AuthModal";
+import { CollectToPlaylistModal } from "./components/CollectToPlaylistModal";
+import { CommentDrawer } from "./components/CommentDrawer";
 import { DailyRecommendView } from "./components/DailyRecommendView";
 import { DiscoverView } from "./components/DiscoverView";
 import { NowPlayingView } from "./components/NowPlayingView";
@@ -12,6 +14,7 @@ import { TopBar } from "./components/TopBar";
 import { TrackList } from "./components/TrackList";
 import { useAuthStore } from "./stores/useAuthStore";
 import { useLibraryStore } from "./stores/useLibraryStore";
+import { useNetworkStore } from "./stores/useNetworkStore";
 import { usePlayerStore } from "./stores/usePlayerStore";
 
 export function App() {
@@ -23,11 +26,21 @@ export function App() {
   const resetLibrary = useLibraryStore((s) => s.reset);
   const triggerSearchFocus = useLibraryStore((s) => s.triggerSearchFocus);
   const { init: initPlayer, notice } = usePlayerStore();
+  const statusBanner = useNetworkStore((s) => s.statusBanner);
+  const initNetworkListeners = useNetworkStore((s) => s.initNetworkListeners);
 
   useEffect(() => {
     void initAuth();
     void initPlayer();
-  }, [initAuth, initPlayer]);
+    const unlistenNet = initNetworkListeners();
+    const unlistenLikePromise = events.onLibraryLikeChanged(({ song_id, liked }) => {
+      useLibraryStore.getState().applyExternalLikeChange(song_id, liked);
+    });
+    return () => {
+      unlistenNet();
+      void unlistenLikePromise.then((unlisten) => unlisten());
+    };
+  }, [initAuth, initPlayer, initNetworkListeners]);
 
   useEffect(() => {
     if (authenticated) {
@@ -48,6 +61,12 @@ export function App() {
         target?.tagName === "SELECT" ||
         target?.isContentEditable;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q") {
+        e.preventDefault();
+        void api.appQuit();
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         usePlayerStore.getState().setDetailOpen(false);
@@ -56,9 +75,18 @@ export function App() {
       }
 
       if (e.key === "Escape") {
+        const ls = useLibraryStore.getState();
+        if (ls.collectModalTracks) {
+          ls.closeCollectModal();
+          return;
+        }
         const ps = usePlayerStore.getState();
         if (ps.detailOpen) {
           ps.setDetailOpen(false);
+          return;
+        }
+        if (ls.commentDrawerTrack) {
+          ls.closeCommentDrawer();
           return;
         }
         if (ps.queueOpen) {
@@ -136,9 +164,25 @@ export function App() {
           )}
         </div>
         <QueueDrawer />
+        <CommentDrawer />
       </div>
       <PlayerBar />
       <NowPlayingView />
+      <CollectToPlaylistModal />
+
+      {statusBanner && (
+        <div
+          className={`pointer-events-none fixed top-3 left-1/2 z-[60] -translate-x-1/2 rounded-full border px-3.5 py-1 text-[11px] font-medium shadow-md backdrop-blur-md ${
+            statusBanner === "offline"
+              ? "border-amber-200 bg-amber-50/95 text-amber-800"
+              : "border-emerald-200 bg-emerald-50/95 text-emerald-700"
+          }`}
+        >
+          {statusBanner === "offline"
+            ? "网络已断开，当前展示本地缓存"
+            : "网络已恢复，正在同步内容"}
+        </div>
+      )}
 
       {notice && (
         <div className="pointer-events-none fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 rounded-full border border-zinc-200 bg-white/95 px-4 py-2 text-xs font-medium text-zinc-700 shadow-lg backdrop-blur-md">

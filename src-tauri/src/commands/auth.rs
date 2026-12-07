@@ -1,10 +1,13 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::RwLock;
 
 use crate::error::AppError;
 use crate::models::{AuthState, QrCreateResult, QrPollResult, QrPollStatus, UserProfile};
+use crate::platform::tray::TrayController;
 use crate::player::controller::PlayerController;
 use crate::protocol::NcmProtocol;
 use crate::storage::cache::clear_all_cache;
@@ -14,6 +17,22 @@ pub struct AppState {
     pub protocol: Arc<dyn NcmProtocol>,
     pub player: Arc<PlayerController>,
     pub current_user: Arc<RwLock<Option<UserProfile>>>,
+    pub liked_ids: Arc<RwLock<HashSet<u64>>>,
+    pub close_to_tray: Arc<AtomicBool>,
+    pub is_quitting: Arc<AtomicBool>,
+    pub tray: Arc<Mutex<Option<TrayController>>>,
+}
+
+impl AppState {
+    pub async fn refresh_tray(&self) {
+        let snap = self.player.get_state().await;
+        let liked = self.liked_ids.read().await.clone();
+        if let Ok(guard) = self.tray.lock() {
+            if let Some(ctrl) = guard.as_ref() {
+                ctrl.refresh(&snap, &liked);
+            }
+        }
+    }
 }
 
 pub async fn current_uid(state: &AppState) -> Result<u64, AppError> {
@@ -158,6 +177,8 @@ pub async fn auth_qr_poll(
 pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
     state.player.clear_queue().await?;
     *state.current_user.write().await = None;
+    state.liked_ids.write().await.clear();
+    state.refresh_tray().await;
     state.protocol.clear_cookies().await;
     clear_credentials()?;
     clear_all_cache();
@@ -168,5 +189,13 @@ pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(
             user: None,
         },
     );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn app_quit(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    state.is_quitting.store(true, Ordering::SeqCst);
+    state.player.shutdown().await;
+    app.exit(0);
     Ok(())
 }

@@ -9,8 +9,9 @@ use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::models::{
-    DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, QrCreateResult, QrPollResult,
-    QrPollStatus, QualityLevel, RecommendedTrack, SearchResult, StreamInfo, Track, UserProfile,
+    CommentUser, CommentsPage, DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary,
+    QrCreateResult, QrPollResult, QrPollStatus, QualityLevel, RecommendedTrack, RepliedComment,
+    SearchResult, SongComment, StreamInfo, Track, UserProfile,
 };
 use crate::protocol::client::{ClientProfile, EapiClient};
 use crate::protocol::lyric::parse_lrc_bundle;
@@ -580,6 +581,361 @@ impl NcmProtocol for NeteaseProtocol {
         }
         Ok(())
     }
+
+    async fn manipulate_playlist_tracks(
+        &self,
+        playlist_id: u64,
+        track_ids: &[u64],
+        add: bool,
+    ) -> Result<(), AppError> {
+        if track_ids.is_empty() {
+            return Ok(());
+        }
+        let ids_str = serde_json::to_string(track_ids).unwrap_or_else(|_| "[]".to_string());
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/playlist/manipulate/tracks",
+                json!({
+                    "op": if add { "add" } else { "del" },
+                    "pid": playlist_id,
+                    "trackIds": ids_str,
+                    "imme": "true"
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"]
+            .as_i64()
+            .or_else(|| val["body"]["code"].as_i64())
+            .unwrap_or(-1);
+        if code != 200 {
+            if add && code == 502 {
+                return Err(AppError::Protocol("歌曲已在该歌单中".to_string()));
+            }
+            let msg = val["message"]
+                .as_str()
+                .or_else(|| val["msg"].as_str())
+                .or_else(|| val["body"]["message"].as_str())
+                .unwrap_or("操作失败");
+            return Err(AppError::Protocol(format!(
+                "歌单歌曲操作失败 (code={code}): {msg}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn update_playlist_track_order(
+        &self,
+        playlist_id: u64,
+        track_ids: &[u64],
+    ) -> Result<(), AppError> {
+        let ids_str = serde_json::to_string(track_ids).unwrap_or_else(|_| "[]".to_string());
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/playlist/manipulate/tracks",
+                json!({
+                    "pid": playlist_id,
+                    "trackIds": ids_str,
+                    "op": "update",
+                    "imme": "true"
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["message"]
+                .as_str()
+                .or_else(|| val["msg"].as_str())
+                .unwrap_or("更新排序失败");
+            return Err(AppError::Protocol(format!(
+                "更新歌单排序失败 (code={code}): {msg}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn create_playlist(&self, name: &str, privacy: bool) -> Result<PlaylistSummary, AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/playlist/create",
+                json!({
+                    "name": name,
+                    "privacy": if privacy { "10" } else { "0" },
+                    "type": "NORMAL"
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["message"]
+                .as_str()
+                .or_else(|| val["msg"].as_str())
+                .unwrap_or("创建歌单失败");
+            return Err(AppError::Protocol(format!(
+                "创建歌单失败 (code={code}): {msg}"
+            )));
+        }
+
+        let pl = &val["playlist"];
+        let id = pl["id"].as_u64().or_else(|| val["id"].as_u64()).unwrap_or(0);
+        if id == 0 {
+            return Err(AppError::Protocol("创建歌单失败：未返回歌单 ID".to_string()));
+        }
+
+        Ok(PlaylistSummary {
+            id,
+            name: pl["name"].as_str().unwrap_or(name).to_string(),
+            cover_url: pl["coverImgUrl"].as_str().unwrap_or_default().to_string(),
+            track_count: pl["trackCount"].as_u64().unwrap_or(0),
+            is_liked: false,
+            subscribed: false,
+            creator_name: pl["creator"]["nickname"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+
+    async fn rename_playlist(&self, playlist_id: u64, name: &str) -> Result<(), AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/playlist/update/name",
+                json!({
+                    "id": playlist_id,
+                    "name": name
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["message"]
+                .as_str()
+                .or_else(|| val["msg"].as_str())
+                .unwrap_or("重命名失败");
+            return Err(AppError::Protocol(format!(
+                "重命名歌单失败 (code={code}): {msg}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn delete_playlist(&self, playlist_id: u64) -> Result<(), AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/playlist/remove",
+                json!({
+                    "ids": format!("[{playlist_id}]")
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["message"]
+                .as_str()
+                .or_else(|| val["msg"].as_str())
+                .unwrap_or("删除歌单失败");
+            return Err(AppError::Protocol(format!(
+                "删除歌单失败 (code={code}): {msg}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn get_song_comments(
+        &self,
+        song_id: u64,
+        limit: u32,
+        offset: u32,
+        before_time: i64,
+    ) -> Result<CommentsPage, AppError> {
+        let rid = format!("R_SO_4_{song_id}");
+        let path = format!("/api/v1/resource/comments/{rid}");
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                &path,
+                json!({
+                    "rid": rid,
+                    "limit": limit,
+                    "offset": offset,
+                    "beforeTime": before_time
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            return Err(AppError::Protocol(format!("获取评论失败: code={code}")));
+        }
+
+        let hot_comments = val["hotComments"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(parse_comment).collect())
+            .unwrap_or_default();
+        let comments = val["comments"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(parse_comment).collect())
+            .unwrap_or_default();
+
+        Ok(CommentsPage {
+            song_id,
+            total: val["total"].as_u64().unwrap_or(0),
+            has_more: val["more"].as_bool().unwrap_or(false),
+            hot_comments,
+            comments,
+        })
+    }
+
+    async fn post_song_comment(
+        &self,
+        song_id: u64,
+        content: &str,
+    ) -> Result<Option<SongComment>, AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post_idempotent_connect_only(
+                MAIN_HOST,
+                "/api/resource/comments/add",
+                json!({
+                    "threadId": format!("R_SO_4_{song_id}"),
+                    "content": content
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["msg"]
+                .as_str()
+                .or_else(|| val["message"].as_str())
+                .unwrap_or("发表评论失败");
+            return Err(AppError::Protocol(format!(
+                "发表评论失败 (code={code}): {msg}"
+            )));
+        }
+
+        Ok(parse_comment(&val["comment"]))
+    }
+
+    async fn reply_song_comment(
+        &self,
+        song_id: u64,
+        comment_id: u64,
+        content: &str,
+    ) -> Result<Option<SongComment>, AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post_idempotent_connect_only(
+                MAIN_HOST,
+                "/api/v1/resource/comments/reply",
+                json!({
+                    "threadId": format!("R_SO_4_{song_id}"),
+                    "commentId": comment_id,
+                    "content": content
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["msg"]
+                .as_str()
+                .or_else(|| val["message"].as_str())
+                .unwrap_or("回复评论失败");
+            return Err(AppError::Protocol(format!(
+                "回复评论失败 (code={code}): {msg}"
+            )));
+        }
+
+        Ok(parse_comment(&val["comment"]))
+    }
+
+    async fn delete_song_comment(&self, song_id: u64, comment_id: u64) -> Result<(), AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/resource/comments/delete",
+                json!({
+                    "threadId": format!("R_SO_4_{song_id}"),
+                    "commentId": comment_id
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["msg"]
+                .as_str()
+                .or_else(|| val["message"].as_str())
+                .unwrap_or("删除评论失败");
+            return Err(AppError::Protocol(format!(
+                "删除评论失败 (code={code}): {msg}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn like_song_comment(
+        &self,
+        song_id: u64,
+        comment_id: u64,
+        like: bool,
+    ) -> Result<(), AppError> {
+        let path = if like {
+            "/api/v1/comment/like"
+        } else {
+            "/api/v1/comment/unlike"
+        };
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                path,
+                json!({
+                    "threadId": format!("R_SO_4_{song_id}"),
+                    "commentId": comment_id
+                }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            let msg = val["msg"]
+                .as_str()
+                .or_else(|| val["message"].as_str())
+                .unwrap_or("评论点赞失败");
+            return Err(AppError::Protocol(format!(
+                "评论点赞失败 (code={code}): {msg}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// 按北京时间（UTC+8）每日 06:00 刷新边界计算推荐日键（YYYY-MM-DD）
@@ -632,6 +988,53 @@ fn parse_track(s: &Value, priv_val: Option<&Value>) -> Track {
     }
 }
 
+fn parse_comment_user(val: &Value) -> CommentUser {
+    CommentUser {
+        uid: val["userId"].as_u64().unwrap_or(0),
+        nickname: val["nickname"].as_str().unwrap_or("网易云用户").to_string(),
+        avatar_url: val["avatarUrl"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn parse_comment(item: &Value) -> Option<SongComment> {
+    let comment_id = item["commentId"].as_u64()?;
+    let ip_location = item["ipLocation"]["location"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let be_replied = item["beReplied"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|r| {
+            let status = r["status"].as_i64().unwrap_or(0);
+            let content_opt = r["content"].as_str();
+            let deleted = status < 0 || content_opt.is_none();
+            Some(RepliedComment {
+                comment_id: r["beRepliedCommentId"]
+                    .as_u64()
+                    .or_else(|| r["commentId"].as_u64())
+                    .unwrap_or(0),
+                content: content_opt.unwrap_or("该评论已删除").to_string(),
+                user: parse_comment_user(&r["user"]),
+                deleted,
+            })
+        });
+
+    Some(SongComment {
+        comment_id,
+        content: item["content"].as_str().unwrap_or_default().to_string(),
+        time_ms: item["time"].as_i64().unwrap_or(0),
+        time_str: item["timeStr"].as_str().unwrap_or_default().to_string(),
+        liked_count: item["likedCount"].as_u64().unwrap_or(0),
+        liked: item["liked"].as_bool().unwrap_or(false),
+        ip_location,
+        user: parse_comment_user(&item["user"]),
+        be_replied,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,5 +1045,48 @@ mod tests {
         assert_eq!(key.len(), 10);
         assert_eq!(&key[4..5], "-");
         assert_eq!(&key[7..8], "-");
+    }
+
+    #[test]
+    fn test_parse_comment_variants() {
+        let normal = json!({
+            "commentId": 1001,
+            "content": "好听！",
+            "time": 1700000000000i64,
+            "timeStr": "2023-11-14",
+            "likedCount": 42,
+            "liked": true,
+            "ipLocation": { "location": "浙江" },
+            "user": { "userId": 88, "nickname": "Alice", "avatarUrl": "https://p1.music.126.net/a.jpg" },
+            "beReplied": []
+        });
+        let c1 = parse_comment(&normal).expect("should parse normal comment");
+        assert_eq!(c1.comment_id, 1001);
+        assert_eq!(c1.liked_count, 42);
+        assert!(c1.liked);
+        assert_eq!(c1.ip_location.as_deref(), Some("浙江"));
+        assert!(c1.be_replied.is_none());
+
+        let with_reply = json!({
+            "commentId": 1002,
+            "content": "同意",
+            "time": 1700000001000i64,
+            "timeStr": "刚刚",
+            "likedCount": 0,
+            "liked": false,
+            "ipLocation": { "location": "" },
+            "user": { "userId": 99, "nickname": "Bob", "avatarUrl": "" },
+            "beReplied": [{
+                "beRepliedCommentId": 1001,
+                "content": null,
+                "status": -5,
+                "user": { "userId": 88, "nickname": "Alice", "avatarUrl": "" }
+            }]
+        });
+        let c2 = parse_comment(&with_reply).expect("should parse reply comment");
+        assert!(c2.ip_location.is_none());
+        let rep = c2.be_replied.expect("should have be_replied");
+        assert!(rep.deleted);
+        assert_eq!(rep.comment_id, 1001);
     }
 }

@@ -1,7 +1,19 @@
-import { Disc3, Heart, ListMusic, Search, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  Disc3,
+  Edit3,
+  Heart,
+  ListMusic,
+  MoreHorizontal,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import type { PlaylistSummary } from "../types";
-import { coverThumb } from "../utils/image";
+import { CoverImage } from "./CoverImage";
+import { PlaylistEditorModal, type PlaylistEditorMode } from "./PlaylistEditorModal";
 
 export function Sidebar() {
   const activeView = useLibraryStore((s) => s.activeView);
@@ -12,39 +24,86 @@ export function Sidebar() {
   const openDailyView = useLibraryStore((s) => s.openDailyView);
   const openSearchView = useLibraryStore((s) => s.openSearchView);
 
+  const [editorMode, setEditorMode] = useState<PlaylistEditorMode>(null);
+  const [menuTarget, setMenuTarget] = useState<{
+    playlist: PlaylistSummary;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!menuTarget) return;
+    const close = () => setMenuTarget(null);
+    window.addEventListener("mousedown", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [menuTarget]);
+
   const todayDate = new Date().getDate();
 
   const liked = playlists.filter((p) => p.is_liked);
   const created = playlists.filter((p) => !p.is_liked && !p.subscribed);
   const subscribed = playlists.filter((p) => !p.is_liked && p.subscribed);
 
-  const renderItem = (pl: PlaylistSummary) => {
+  const renderItem = (pl: PlaylistSummary, editable = false) => {
     const active = activeView === "playlist" && selectedId === pl.id;
     return (
-      <button
+      <div
         key={pl.id}
-        onClick={() => void selectPlaylist(pl.id)}
-        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-all active:scale-[0.98] ${
+        onContextMenu={(e) => {
+          if (!editable) return;
+          e.preventDefault();
+          setMenuTarget({ playlist: pl, x: e.clientX, y: e.clientY });
+        }}
+        className={`group flex w-full items-center gap-1 rounded-xl pr-1 transition-all ${
           active
             ? "bg-white font-semibold text-[#18181B] shadow-[0_2px_10px_rgba(15,23,42,0.06)] ring-1 ring-black/[0.04]"
             : "text-zinc-700 hover:bg-[#ECEEF2]/80"
         }`}
       >
-        {pl.cover_url ? (
-          <img
-            src={coverThumb(pl.cover_url, 48)}
+        <button
+          onClick={() => void selectPlaylist(pl.id)}
+          className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left text-[13px] active:scale-[0.98]"
+        >
+          <CoverImage
+            src={pl.cover_url}
+            size={48}
             alt={pl.name}
-            loading="lazy"
-            decoding="async"
-            className="h-6 w-6 shrink-0 rounded-md bg-zinc-200/70 object-cover"
+            className="h-6 w-6 shrink-0 rounded-md object-cover"
+            placeholderClassName="h-6 w-6 shrink-0 rounded-md"
+            fallbackIcon={
+              pl.is_liked ? (
+                <Heart className="h-3.5 w-3.5 text-[#F43F5E]" />
+              ) : (
+                <ListMusic className="h-3.5 w-3.5 text-[#10B981]" />
+              )
+            }
           />
-        ) : pl.is_liked ? (
-          <Heart className="h-4 w-4 shrink-0 text-[#F43F5E]" />
-        ) : (
-          <ListMusic className="h-4 w-4 shrink-0 text-[#10B981]" />
+          <span className="truncate">{pl.name}</span>
+        </button>
+
+        {editable && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenuTarget({
+                playlist: pl,
+                x: rect.right + 4,
+                y: rect.top,
+              });
+            }}
+            title="管理歌单"
+            className="rounded-lg p-1 text-zinc-400 opacity-0 transition hover:bg-zinc-200/70 hover:text-[#18181B] group-hover:opacity-100"
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </button>
         )}
-        <span className="truncate">{pl.name}</span>
-      </button>
+      </div>
     );
   };
 
@@ -120,19 +179,29 @@ export function Sidebar() {
               <span className="h-1.5 w-1.5 rounded-full bg-[#F43F5E]" />
               我的音乐
             </div>
-            <div className="space-y-0.5">{liked.map(renderItem)}</div>
+            <div className="space-y-0.5">{liked.map((p) => renderItem(p, false))}</div>
           </div>
         )}
 
-        {created.length > 0 && (
-          <div>
-            <div className="mb-1.5 flex items-center gap-1.5 px-2.5 text-[11px] font-medium text-zinc-400">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2.5 text-[11px] font-medium text-zinc-400">
+            <span className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
               创建的歌单
-            </div>
-            <div className="space-y-0.5">{created.map(renderItem)}</div>
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditorMode({ type: "create" })}
+              title="新建歌单"
+              className="rounded-md p-0.5 text-zinc-400 transition hover:bg-zinc-200/70 hover:text-[#18181B]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
-        )}
+          {created.length > 0 && (
+            <div className="space-y-0.5">{created.map((p) => renderItem(p, true))}</div>
+          )}
+        </div>
 
         {subscribed.length > 0 && (
           <div>
@@ -140,10 +209,49 @@ export function Sidebar() {
               <span className="h-1.5 w-1.5 rounded-full bg-[#2563EB]" />
               收藏的歌单
             </div>
-            <div className="space-y-0.5">{subscribed.map(renderItem)}</div>
+            <div className="space-y-0.5">{subscribed.map((p) => renderItem(p, false))}</div>
           </div>
         )}
       </div>
+
+      {menuTarget && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(menuTarget.x, window.innerWidth - 160),
+            top: Math.min(menuTarget.y, window.innerHeight - 110),
+          }}
+          className="liquid-glass-popover animate-popover-in fixed z-55 w-36 rounded-2xl p-1.5 text-xs text-[#18181B]"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setEditorMode({ type: "rename", playlist: menuTarget.playlist });
+              setMenuTarget(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left hover:bg-black/[0.05]"
+          >
+            <Edit3 className="h-3.5 w-3.5 text-zinc-500" />
+            重命名
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditorMode({ type: "delete", playlist: menuTarget.playlist });
+              setMenuTarget(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[#E02D3E] hover:bg-red-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            删除歌单
+          </button>
+        </div>
+      )}
+
+      <PlaylistEditorModal
+        mode={editorMode}
+        onClose={() => setEditorMode(null)}
+      />
     </aside>
   );
 }

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
+  FolderPlus,
   Heart,
+  MessageSquare,
   Music2,
   Pause,
   Play,
@@ -17,9 +19,10 @@ import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import type { LyricData, PlayMode, QualityLevel } from "../types";
 import { extractLuminousPalette, type LuminousPalette } from "../utils/color";
-import { coverThumb } from "../utils/image";
 import { QUALITY_META } from "../utils/qualityStyle";
 import { CapsuleSlider } from "./CapsuleSlider";
+import { CommentPanel } from "./CommentPanel";
+import { CoverImage } from "./CoverImage";
 import { QualityMenu } from "./QualityMenu";
 
 function formatTime(secs: number): string {
@@ -261,8 +264,10 @@ export function NowPlayingView() {
   const snapshot = usePlayerStore((s) => s.snapshot);
   const likedIds = useLibraryStore((s) => s.likedIds);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
+  const openCollectModal = useLibraryStore((s) => s.openCollectModal);
   const search = useLibraryStore((s) => s.search);
 
+  const [rightTab, setRightTab] = useState<"lyric" | "comment">("lyric");
   const [palette, setPalette] = useState<LuminousPalette>({
     primaryTint: "rgba(253, 226, 232, 0.78)",
     secondaryTint: "rgba(219, 234, 254, 0.72)",
@@ -308,10 +313,11 @@ export function NowPlayingView() {
     <div className="animate-sheet-up fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#F5F7FC] text-[#18181B]">
       {/* 专辑封面大半径高饱和柔化底图 + 浅白柔光蒙版 */}
       {track.cover_url && (
-        <img
-          src={coverThumb(track.cover_url, 240)}
+        <CoverImage
+          src={track.cover_url}
+          size={240}
           alt=""
-          aria-hidden="true"
+          ariaHidden
           className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-45 blur-[64px] saturate-[1.7] brightness-[1.08]"
         />
       )}
@@ -355,13 +361,13 @@ export function NowPlayingView() {
                 style={{ animationPlayState: isPlaying ? "running" : "paused" }}
                 className="animate-vinyl h-[228px] w-[228px] overflow-hidden rounded-full border-4 border-white/95 bg-zinc-100 shadow-lg"
               >
-                {track.cover_url ? (
-                  <img
-                    src={coverThumb(track.cover_url, 480)}
-                    alt={track.name}
-                    className="h-full w-full object-cover"
-                  />
-                ) : null}
+                <CoverImage
+                  src={track.cover_url}
+                  size={480}
+                  alt={track.name}
+                  className="h-full w-full object-cover"
+                  placeholderClassName="h-full w-full"
+                />
               </div>
             </div>
           </div>
@@ -382,6 +388,14 @@ export function NowPlayingView() {
                 }`}
               >
                 <Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => openCollectModal([track])}
+                title="收藏到歌单"
+                className="shrink-0 rounded-full p-1 text-zinc-500 transition hover:bg-white/60 hover:text-[#2563EB] active:scale-90"
+              >
+                <FolderPlus className="h-4 w-4" />
               </button>
             </div>
 
@@ -473,9 +487,44 @@ export function NowPlayingView() {
           </div>
         </div>
 
-        {/* 右半区：边缘渐隐同步滚动歌词 */}
-        <div className="h-[74vh] min-w-0 flex-1">
-          <LyricPane songId={track.id} />
+        {/* 右半区：歌词 / 评论切换 */}
+        <div className="flex h-[74vh] min-w-0 flex-1 flex-col">
+          <div className="mb-3 flex shrink-0 justify-center">
+            <div className="liquid-glass-pill inline-flex items-center gap-1 rounded-full p-1">
+              <button
+                type="button"
+                onClick={() => setRightTab("lyric")}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1 text-xs font-semibold transition ${
+                  rightTab === "lyric"
+                    ? "bg-[#18181B] text-white shadow-xs"
+                    : "text-zinc-600 hover:text-[#18181B]"
+                }`}
+              >
+                <Music2 className="h-3.5 w-3.5" />
+                歌词
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab("comment")}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1 text-xs font-semibold transition ${
+                  rightTab === "comment"
+                    ? "bg-[#18181B] text-white shadow-xs"
+                    : "text-zinc-600 hover:text-[#18181B]"
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                评论
+              </button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-hidden rounded-[24px]">
+            {rightTab === "lyric" ? (
+              <LyricPane songId={track.id} />
+            ) : (
+              <CommentPanel songId={track.id} variant="nowPlaying" />
+            )}
+          </div>
         </div>
       </div>
     </div>

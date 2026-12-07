@@ -9,8 +9,8 @@ use async_trait::async_trait;
 
 use crate::error::AppError;
 use crate::models::{
-    DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, QrCreateResult, QrPollResult,
-    QualityLevel, SearchResult, StreamInfo, UserProfile,
+    CommentsPage, DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, QrCreateResult,
+    QrPollResult, QualityLevel, SearchResult, SongComment, StreamInfo, UserProfile,
 };
 
 #[async_trait]
@@ -45,4 +45,45 @@ pub trait NcmProtocol: Send + Sync {
     async fn get_song_lyric(&self, song_id: u64) -> Result<LyricData, AppError>;
     async fn get_liked_song_ids(&self, uid: u64) -> Result<Vec<u64>, AppError>;
     async fn set_song_like(&self, song_id: u64, like: bool) -> Result<(), AppError>;
+
+    async fn manipulate_playlist_tracks(
+        &self,
+        playlist_id: u64,
+        track_ids: &[u64],
+        add: bool,
+    ) -> Result<(), AppError>;
+    async fn update_playlist_track_order(
+        &self,
+        playlist_id: u64,
+        track_ids: &[u64],
+    ) -> Result<(), AppError>;
+    async fn create_playlist(&self, name: &str, privacy: bool) -> Result<PlaylistSummary, AppError>;
+    async fn rename_playlist(&self, playlist_id: u64, name: &str) -> Result<(), AppError>;
+    async fn delete_playlist(&self, playlist_id: u64) -> Result<(), AppError>;
+
+    async fn get_song_comments(
+        &self,
+        song_id: u64,
+        limit: u32,
+        offset: u32,
+        before_time: i64,
+    ) -> Result<CommentsPage, AppError>;
+    async fn post_song_comment(
+        &self,
+        song_id: u64,
+        content: &str,
+    ) -> Result<Option<SongComment>, AppError>;
+    async fn reply_song_comment(
+        &self,
+        song_id: u64,
+        comment_id: u64,
+        content: &str,
+    ) -> Result<Option<SongComment>, AppError>;
+    async fn delete_song_comment(&self, song_id: u64, comment_id: u64) -> Result<(), AppError>;
+    async fn like_song_comment(
+        &self,
+        song_id: u64,
+        comment_id: u64,
+        like: bool,
+    ) -> Result<(), AppError>;
 }

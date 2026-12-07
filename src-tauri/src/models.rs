@@ -186,6 +186,12 @@ pub struct NoticePayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LikeChangedPayload {
+    pub song_id: u64,
+    pub liked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecommendedTrack {
     pub track: Track,
     pub reason: Option<String>,
@@ -213,4 +219,41 @@ pub struct LyricData {
     pub has_translation: bool,
     pub has_romaji: bool,
     pub instrumental: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentUser {
+    pub uid: u64,
+    pub nickname: String,
+    pub avatar_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepliedComment {
+    pub comment_id: u64,
+    pub content: String,
+    pub user: CommentUser,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SongComment {
+    pub comment_id: u64,
+    pub content: String,
+    pub time_ms: i64,
+    pub time_str: String,
+    pub liked_count: u64,
+    pub liked: bool,
+    pub ip_location: Option<String>,
+    pub user: CommentUser,
+    pub be_replied: Option<RepliedComment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentsPage {
+    pub song_id: u64,
+    pub total: u64,
+    pub has_more: bool,
+    pub hot_comments: Vec<SongComment>,
+    pub comments: Vec<SongComment>,
 }

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { LogOut, RefreshCw, Search, X } from "lucide-react";
 import { useAuthStore } from "../stores/useAuthStore";
 import { useLibraryStore } from "../stores/useLibraryStore";
-import { coverThumb } from "../utils/image";
+import { useNetworkStore } from "../stores/useNetworkStore";
+import { CoverImage } from "./CoverImage";
 
 export function TopBar() {
   const user = useAuthStore((s) => s.user);
@@ -39,6 +40,7 @@ export function TopBar() {
   };
 
   const handleRefresh = async () => {
+    useNetworkStore.getState().bumpReconnectTick();
     if (activeView === "daily" || activeView === "discover") {
       await loadDailyRecommend(true);
     }
@@ -99,10 +101,10 @@ export function TopBar() {
         {user && (
           <div className="flex items-center gap-2 rounded-full border border-[#E6E8EC] bg-white py-1 pl-1.5 pr-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
             {user.avatar_url && (
-              <img
-                src={coverThumb(user.avatar_url, 64)}
+              <CoverImage
+                src={user.avatar_url}
+                size={64}
                 alt={user.nickname}
-                decoding="async"
                 className="h-6 w-6 rounded-full object-cover"
               />
             )}

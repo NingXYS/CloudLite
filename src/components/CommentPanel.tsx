@@ -1,0 +1,380 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  Flame,
+  Loader2,
+  MessageSquare,
+  Send,
+  ThumbsUp,
+  Trash2,
+  User,
+  X,
+} from "lucide-react";
+import { api } from "../api/tauri";
+import { useAuthStore } from "../stores/useAuthStore";
+import { usePlayerStore } from "../stores/usePlayerStore";
+import type { SongComment } from "../types";
+import { formatError } from "../utils/error";
+import { CoverImage } from "./CoverImage";
+
+interface CommentPanelProps {
+  songId: number;
+  variant?: "drawer" | "nowPlaying";
+}
+
+function formatCommentTime(comment: SongComment): string {
+  if (comment.time_str) return comment.time_str;
+  if (!comment.time_ms) return "";
+  const d = new Date(comment.time_ms);
+  return `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, "0")}-${d
+    .getDate()
+    .toString()
+    .padStart(2, "0")}`;
+}
+
+export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) {
+  const currentUid = useAuthStore((s) => s.user?.uid ?? 0);
+  const pushNotice = usePlayerStore((s) => s.pushNotice);
+
+  const [hotComments, setHotComments] = useState<SongComment[]>([]);
+  const [comments, setComments] = useState<SongComment[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [draft, setDraft] = useState("");
+  const [replyTarget, setReplyTarget] = useState<SongComment | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+
+  const loadInitial = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    setReplyTarget(null);
+    setConfirmDeleteId(null);
+    try {
+      const page = await api.getSongComments(songId, 20, 0, 0);
+      setHotComments(page.hot_comments);
+      setComments(page.comments);
+      setTotal(page.total);
+      setHasMore(page.has_more);
+    } catch (e) {
+      setError(formatError(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [songId]);
+
+  useEffect(() => {
+    void loadInitial();
+  }, [loadInitial]);
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const lastTime = comments[comments.length - 1]?.time_ms ?? 0;
+      const page = await api.getSongComments(songId, 20, comments.length, lastTime);
+      setComments((prev) => [...prev, ...page.comments]);
+      setHasMore(page.has_more);
+      setTotal(page.total || total);
+    } catch (e) {
+      pushNotice("comment_error", `加载更多评论失败：${formatError(e)}`);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      const created = replyTarget
+        ? await api.replySongComment(songId, replyTarget.comment_id, trimmed)
+        : await api.postSongComment(songId, trimmed);
+      setDraft("");
+      setReplyTarget(null);
+      if (created) {
+        setComments((prev) => [created, ...prev]);
+        setTotal((t) => t + 1);
+      } else {
+        await loadInitial();
+      }
+      pushNotice("comment_ok", "评论已发布");
+    } catch (err) {
+      pushNotice("comment_error", `发布失败：${formatError(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleLike = async (comment: SongComment) => {
+    const nextLiked = !comment.liked;
+    const patch = (list: SongComment[]) =>
+      list.map((c) =>
+        c.comment_id === comment.comment_id
+          ? {
+              ...c,
+              liked: nextLiked,
+              liked_count: Math.max(0, c.liked_count + (nextLiked ? 1 : -1)),
+            }
+          : c
+      );
+
+    setHotComments((prev) => patch(prev));
+    setComments((prev) => patch(prev));
+
+    try {
+      await api.likeSongComment(songId, comment.comment_id, nextLiked);
+    } catch (err) {
+      const rollback = (list: SongComment[]) =>
+        list.map((c) =>
+          c.comment_id === comment.comment_id
+            ? { ...c, liked: comment.liked, liked_count: comment.liked_count }
+            : c
+        );
+      setHotComments((prev) => rollback(prev));
+      setComments((prev) => rollback(prev));
+      pushNotice("comment_like_err", `点赞失败：${formatError(err)}`);
+    }
+  };
+
+  const handleDelete = async (commentId: number) => {
+    try {
+      await api.deleteSongComment(songId, commentId);
+      setHotComments((prev) => prev.filter((c) => c.comment_id !== commentId));
+      setComments((prev) => prev.filter((c) => c.comment_id !== commentId));
+      setTotal((t) => Math.max(0, t - 1));
+      setConfirmDeleteId(null);
+      pushNotice("comment_del", "评论已删除");
+    } catch (err) {
+      pushNotice("comment_del_err", `删除失败：${formatError(err)}`);
+    }
+  };
+
+  const renderItem = (c: SongComment) => {
+    const isMine = currentUid > 0 && c.user.uid === currentUid;
+    return (
+      <div
+        key={c.comment_id}
+        className={`rounded-2xl p-3 transition ${
+          variant === "nowPlaying"
+            ? "bg-white/45 hover:bg-white/65"
+            : "hover:bg-black/[0.03]"
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          <CoverImage
+            src={c.user.avatar_url}
+            size={64}
+            alt={c.user.nickname}
+            className="h-8 w-8 shrink-0 rounded-full object-cover"
+            placeholderClassName="h-8 w-8 shrink-0 rounded-full"
+            fallbackIcon={<User className="h-3.5 w-3.5" />}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs font-semibold text-[#18181B]">
+                {c.user.nickname}
+              </span>
+              <span className="shrink-0 text-[10px] text-zinc-400">
+                {formatCommentTime(c)}
+                {c.ip_location ? ` · ${c.ip_location}` : ""}
+              </span>
+            </div>
+
+            <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-[#18181B]">
+              {c.content}
+            </p>
+
+            {c.be_replied && (
+              <div className="mt-1.5 rounded-xl border border-zinc-200/70 bg-black/[0.03] px-2.5 py-1.5 text-[11px] text-zinc-600">
+                <span className="font-medium text-zinc-700">
+                  @{c.be_replied.user.nickname}：
+                </span>
+                <span className={c.be_replied.deleted ? "italic text-zinc-400" : ""}>
+                  {c.be_replied.content}
+                </span>
+              </div>
+            )}
+
+            <div className="mt-2 flex items-center gap-3 text-[11px] text-zinc-500">
+              <button
+                type="button"
+                onClick={() => void handleToggleLike(c)}
+                className={`inline-flex items-center gap-1 transition active:scale-90 ${
+                  c.liked ? "font-semibold text-[#E02D3E]" : "hover:text-[#18181B]"
+                }`}
+              >
+                <ThumbsUp className={`h-3 w-3 ${c.liked ? "fill-current" : ""}`} />
+                <span className="font-mono-num">
+                  {c.liked_count > 0 ? c.liked_count : ""}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReplyTarget(c)}
+                className="hover:text-[#2563EB]"
+              >
+                回复
+              </button>
+
+              {isMine && (
+                confirmDeleteId === c.comment_id ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(c.comment_id)}
+                      className="font-medium text-[#E02D3E] hover:underline"
+                    >
+                      确认删除
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="text-zinc-400 hover:text-zinc-600"
+                    >
+                      取消
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(c.comment_id)}
+                    className="inline-flex items-center gap-0.5 text-zinc-400 hover:text-[#E02D3E]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    删除
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex-1 space-y-4 overflow-y-auto px-3 py-2">
+        {loading ? (
+          <div className="flex h-40 items-center justify-center text-xs text-zinc-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            正在加载评论...
+          </div>
+        ) : error ? (
+          <div className="rounded-xl border border-red-200 bg-red-50/90 p-3 text-xs text-red-600">
+            <div>{error}</div>
+            <button
+              type="button"
+              onClick={() => void loadInitial()}
+              className="mt-2 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+            >
+              重试
+            </button>
+          </div>
+        ) : hotComments.length === 0 && comments.length === 0 ? (
+          <div className="flex h-40 flex-col items-center justify-center gap-1.5 text-xs text-zinc-400">
+            <MessageSquare className="h-6 w-6 opacity-40" />
+            <span>暂无评论，来抢沙发吧</span>
+          </div>
+        ) : (
+          <>
+            {hotComments.length > 0 && (
+              <div>
+                <div className="mb-1.5 flex items-center gap-1 px-2 text-[11px] font-semibold text-[#E02D3E]">
+                  <Flame className="h-3.5 w-3.5" />
+                  精彩评论
+                </div>
+                <div className="space-y-1.5">{hotComments.map(renderItem)}</div>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-1.5 px-2 text-[11px] font-semibold text-zinc-500">
+                最新评论 ({total})
+              </div>
+              <div className="space-y-1.5">{comments.map(renderItem)}</div>
+            </div>
+
+            {hasMore && (
+              <div className="py-2 text-center">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void handleLoadMore()}
+                  className="rounded-full border border-[#E6E8EC] bg-white/80 px-4 py-1.5 text-xs font-medium text-zinc-700 hover:bg-white disabled:opacity-50"
+                >
+                  {loadingMore ? "加载中..." : "加载更多评论"}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* 底部发表/回复输入框 */}
+      <form
+        onSubmit={handleSubmit}
+        className={`shrink-0 border-t px-3 pt-2.5 ${
+          variant === "nowPlaying"
+            ? "border-white/50 bg-white/35 pb-2 backdrop-blur-md"
+            : "border-[#E6E8EC]/80 bg-white/75 pb-24"
+        }`}
+      >
+        {replyTarget && (
+          <div className="mb-1.5 flex items-center justify-between rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] text-[#2563EB]">
+            <span className="truncate">回复 @{replyTarget.user.nickname}</span>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              className="ml-2 shrink-0 rounded p-0.5 hover:bg-blue-100"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        <div className="flex items-end gap-2">
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+            placeholder={
+              replyTarget ? `回复 @${replyTarget.user.nickname}...` : "写下你的评论... (Ctrl+Enter 发送)"
+            }
+            maxLength={140}
+            rows={2}
+            className="min-h-[52px] flex-1 resize-none rounded-xl border border-[#E6E8EC] bg-white/90 px-3 py-2 text-xs text-[#18181B] placeholder-zinc-400 outline-none focus:border-[#2563EB]/50 focus:ring-2 focus:ring-[#2563EB]/10"
+          />
+          <div className="flex flex-col items-end gap-1">
+            <span className="font-mono-num text-[10px] text-zinc-400">
+              {draft.length}/140
+            </span>
+            <button
+              type="submit"
+              disabled={!draft.trim() || submitting}
+              className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#2563EB] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#1D4ED8] active:scale-95 disabled:opacity-50"
+            >
+              {submitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              发送
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}

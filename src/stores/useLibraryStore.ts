@@ -6,12 +6,14 @@ import type {
   PlaylistSummary,
   Track,
 } from "../types";
+import { formatError } from "../utils/error";
 import { usePlayerStore } from "./usePlayerStore";
 
 export type ActiveView = "discover" | "daily" | "search" | "playlist";
 
 const HISTORY_KEY = "cloudlite_search_history";
 const SEARCH_PAGE_SIZE = 50;
+let playlistRequestSeq = 0;
 
 function readSearchHistory(): string[] {
   try {
@@ -55,8 +57,12 @@ interface LibraryStore {
   likedIds: Set<number>;
   error: string | null;
 
+  collectModalTracks: Track[] | null;
+  commentDrawerTrack: Track | null;
+
   loadPlaylists: (forceRefresh?: boolean) => Promise<void>;
   selectPlaylist: (id: number, forceRefresh?: boolean) => Promise<void>;
+  recoverAfterReconnect: () => Promise<void>;
   openDiscoverView: () => void;
   openDailyView: () => Promise<void>;
   loadDailyRecommend: (forceRefresh?: boolean) => Promise<void>;
@@ -69,6 +75,20 @@ interface LibraryStore {
   clearSearchHistory: () => void;
   loadLikedIds: () => Promise<void>;
   toggleLike: (songId: number) => Promise<void>;
+  applyExternalLikeChange: (songId: number, liked: boolean) => void;
+
+  openCollectModal: (tracks: Track[]) => void;
+  closeCollectModal: () => void;
+  openCommentDrawer: (track: Track) => void;
+  closeCommentDrawer: () => void;
+
+  addTracksToPlaylist: (playlistId: number, tracks: Track[]) => Promise<void>;
+  removeTracksFromPlaylist: (playlistId: number, trackIds: number[]) => Promise<void>;
+  reorderPlaylistTracks: (playlistId: number, orderedTracks: Track[]) => Promise<void>;
+  createPlaylist: (name: string, privacy: boolean) => Promise<PlaylistSummary>;
+  renamePlaylist: (playlistId: number, name: string) => Promise<void>;
+  deletePlaylist: (playlistId: number) => Promise<void>;
+
   reset: () => void;
 }
 
@@ -95,6 +115,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   likedIds: new Set<number>(),
   error: null,
 
+  collectModalTracks: null,
+  commentDrawerTrack: null,
+
   loadPlaylists: async (forceRefresh = false) => {
     set({ loadingPlaylists: true, error: null });
     try {
@@ -105,11 +128,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         await get().selectPlaylist(playlists[0].id, forceRefresh);
       }
     } catch (e) {
-      set({ loadingPlaylists: false, error: String(e) });
+      set({ loadingPlaylists: false, error: formatError(e) });
     }
   },
 
   selectPlaylist: async (id: number, forceRefresh = false) => {
+    const seq = ++playlistRequestSeq;
     set({
       activeView: "playlist",
       selectedPlaylistId: id,
@@ -118,9 +142,30 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     });
     try {
       const detail = await api.getPlaylistTracks(id, forceRefresh);
+      if (seq !== playlistRequestSeq) return;
       set({ currentDetail: detail, loadingTracks: false });
     } catch (e) {
-      set({ loadingTracks: false, error: String(e) });
+      if (seq !== playlistRequestSeq) return;
+      set((s) => ({
+        loadingTracks: false,
+        error: formatError(e),
+        currentDetail: s.currentDetail?.summary.id === id ? s.currentDetail : null,
+      }));
+    }
+  },
+
+  recoverAfterReconnect: async () => {
+    const { playlists, error, activeView, selectedPlaylistId, currentDetail, dailyRecommend } =
+      get();
+    if (playlists.length === 0 || error) {
+      await get().loadPlaylists(false);
+    }
+    if (activeView === "playlist" && selectedPlaylistId !== null) {
+      if (error || currentDetail?.summary.id !== selectedPlaylistId) {
+        await get().selectPlaylist(selectedPlaylistId, false);
+      }
+    } else if (activeView === "daily" && (error || !dailyRecommend)) {
+      await get().loadDailyRecommend(false);
     }
   },
 
@@ -141,7 +186,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       const res = await api.getDailyRecommend(forceRefresh);
       set({ dailyRecommend: res, loadingDaily: false });
     } catch (e) {
-      set({ loadingDaily: false, error: String(e) });
+      set({ loadingDaily: false, error: formatError(e) });
     }
   },
 
@@ -194,7 +239,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         loadingSearch: false,
       });
     } catch (e) {
-      set({ loadingSearch: false, error: String(e) });
+      set({ loadingSearch: false, error: formatError(e) });
     }
   },
 
@@ -218,7 +263,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         loadingMoreSearch: false,
       });
     } catch (e) {
-      set({ loadingMoreSearch: false, error: String(e) });
+      set({ loadingMoreSearch: false, error: formatError(e) });
     }
   },
 
@@ -275,8 +320,145 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       set({ likedIds: prev });
       usePlayerStore
         .getState()
-        .pushNotice("like_error", `收藏操作失败：${String(e)}`);
+        .pushNotice("like_error", `收藏操作失败：${formatError(e)}`);
     }
+  },
+
+  applyExternalLikeChange: (songId, liked) => {
+    set((s) => {
+      const next = new Set(s.likedIds);
+      if (liked) next.add(songId);
+      else next.delete(songId);
+      return { likedIds: next };
+    });
+  },
+
+  openCollectModal: (tracks) => set({ collectModalTracks: tracks }),
+  closeCollectModal: () => set({ collectModalTracks: null }),
+  openCommentDrawer: (track) => {
+    usePlayerStore.getState().setQueueOpen(false);
+    set({ commentDrawerTrack: track });
+  },
+  closeCommentDrawer: () => set({ commentDrawerTrack: null }),
+
+  addTracksToPlaylist: async (playlistId, tracks) => {
+    const ids = tracks.map((t) => t.id);
+    if (ids.length === 0) return;
+    await api.addTracksToPlaylist(playlistId, ids);
+
+    const target = get().playlists.find((p) => p.id === playlistId);
+    set((s) => ({
+      playlists: s.playlists.map((p) =>
+        p.id === playlistId ? { ...p, track_count: p.track_count + ids.length } : p
+      ),
+    }));
+    if (get().selectedPlaylistId === playlistId) {
+      await get().selectPlaylist(playlistId, true);
+    }
+    usePlayerStore
+      .getState()
+      .pushNotice(
+        "playlist_add",
+        `已收藏到「${target?.name ?? "歌单"}」`
+      );
+  },
+
+  removeTracksFromPlaylist: async (playlistId, trackIds) => {
+    if (trackIds.length === 0) return;
+    const target = get().playlists.find((p) => p.id === playlistId);
+    const isLikedPlaylist = Boolean(target?.is_liked);
+    await api.removeTracksFromPlaylist(playlistId, trackIds, isLikedPlaylist);
+
+    const removeSet = new Set(trackIds);
+    set((s) => {
+      const nextLiked = isLikedPlaylist ? new Set(s.likedIds) : s.likedIds;
+      if (isLikedPlaylist) {
+        for (const id of trackIds) nextLiked.delete(id);
+      }
+      const nextDetail =
+        s.currentDetail && s.currentDetail.summary.id === playlistId
+          ? {
+              ...s.currentDetail,
+              tracks: s.currentDetail.tracks.filter((t) => !removeSet.has(t.id)),
+              summary: {
+                ...s.currentDetail.summary,
+                track_count: Math.max(0, s.currentDetail.summary.track_count - trackIds.length),
+              },
+            }
+          : s.currentDetail;
+      return {
+        likedIds: nextLiked,
+        currentDetail: nextDetail,
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId
+            ? { ...p, track_count: Math.max(0, p.track_count - trackIds.length) }
+            : p
+        ),
+      };
+    });
+    usePlayerStore
+      .getState()
+      .pushNotice("playlist_remove", `已移除 ${trackIds.length} 首歌曲`);
+  },
+
+  reorderPlaylistTracks: async (playlistId, orderedTracks) => {
+    const ids = orderedTracks.map((t) => t.id);
+    await api.reorderPlaylistTracks(playlistId, ids);
+    set((s) => ({
+      currentDetail:
+        s.currentDetail && s.currentDetail.summary.id === playlistId
+          ? { ...s.currentDetail, tracks: orderedTracks }
+          : s.currentDetail,
+    }));
+    usePlayerStore.getState().pushNotice("playlist_reorder", "歌单排序已保存");
+  },
+
+  createPlaylist: async (name, privacy) => {
+    const created = await api.createPlaylist(name, privacy);
+    set((s) => {
+      const liked = s.playlists.filter((p) => p.is_liked);
+      const rest = s.playlists.filter((p) => !p.is_liked);
+      return { playlists: [...liked, created, ...rest] };
+    });
+    usePlayerStore
+      .getState()
+      .pushNotice("playlist_create", `已创建歌单「${created.name}」`);
+    return created;
+  },
+
+  renamePlaylist: async (playlistId, name) => {
+    const trimmed = name.trim();
+    await api.renamePlaylist(playlistId, trimmed);
+    set((s) => ({
+      playlists: s.playlists.map((p) =>
+        p.id === playlistId ? { ...p, name: trimmed } : p
+      ),
+      currentDetail:
+        s.currentDetail && s.currentDetail.summary.id === playlistId
+          ? {
+              ...s.currentDetail,
+              summary: { ...s.currentDetail.summary, name: trimmed },
+            }
+          : s.currentDetail,
+    }));
+    usePlayerStore.getState().pushNotice("playlist_rename", `已重命名为「${trimmed}」`);
+  },
+
+  deletePlaylist: async (playlistId) => {
+    const target = get().playlists.find((p) => p.id === playlistId);
+    await api.deletePlaylist(playlistId);
+    set((s) => {
+      const isViewing = s.selectedPlaylistId === playlistId;
+      return {
+        playlists: s.playlists.filter((p) => p.id !== playlistId),
+        selectedPlaylistId: isViewing ? null : s.selectedPlaylistId,
+        currentDetail: isViewing ? null : s.currentDetail,
+        activeView: isViewing ? "discover" : s.activeView,
+      };
+    });
+    usePlayerStore
+      .getState()
+      .pushNotice("playlist_delete", `已删除歌单「${target?.name ?? ""}」`);
   },
 
   reset: () =>
@@ -291,6 +473,8 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       searchTotal: 0,
       searchHasMore: false,
       likedIds: new Set<number>(),
+      collectModalTracks: null,
+      commentDrawerTrack: null,
       error: null,
     }),
 }));

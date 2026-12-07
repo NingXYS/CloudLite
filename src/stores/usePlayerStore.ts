@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, events } from "../api/tauri";
 import type { NoticePayload, PlayerSnapshot, ProgressPayload } from "../types";
+import { useLibraryStore } from "./useLibraryStore";
 
 interface PlayerStore {
   snapshot: PlayerSnapshot;
@@ -77,7 +78,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     });
   },
 
-  setQueueOpen: (open) => set({ queueOpen: open }),
+  setQueueOpen: (open) => {
+    if (open) {
+      useLibraryStore.getState().closeCommentDrawer();
+    }
+    set({ queueOpen: open });
+  },
   setDetailOpen: (open) => set({ detailOpen: open }),
   pushNotice: (kind, message) => {
     const notice = { kind, message };

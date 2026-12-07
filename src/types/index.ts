@@ -94,6 +94,11 @@ export interface NoticePayload {
   message: string;
 }
 
+export interface LikeChangedPayload {
+  song_id: number;
+  liked: boolean;
+}
+
 export interface RecommendedTrack {
   track: Track;
   reason: string | null;
@@ -118,4 +123,37 @@ export interface LyricData {
   has_translation: boolean;
   has_romaji: boolean;
   instrumental: boolean;
+}
+
+export interface CommentUser {
+  uid: number;
+  nickname: string;
+  avatar_url: string;
+}
+
+export interface RepliedComment {
+  comment_id: number;
+  content: string;
+  user: CommentUser;
+  deleted: boolean;
+}
+
+export interface SongComment {
+  comment_id: number;
+  content: string;
+  time_ms: number;
+  time_str: string;
+  liked_count: number;
+  liked: boolean;
+  ip_location: string | null;
+  user: CommentUser;
+  be_replied: RepliedComment | null;
+}
+
+export interface CommentsPage {
+  song_id: number;
+  total: number;
+  has_more: boolean;
+  hot_comments: SongComment[];
+  comments: SongComment[];
 }

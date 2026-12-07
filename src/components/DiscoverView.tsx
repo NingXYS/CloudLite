@@ -1,7 +1,7 @@
 import { Heart, Play, Sparkles } from "lucide-react";
 import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
-import { coverThumb } from "../utils/image";
+import { CoverImage } from "./CoverImage";
 
 export function DiscoverView() {
   const playlists = useLibraryStore((s) => s.playlists);
@@ -53,10 +53,10 @@ export function DiscoverView() {
           className="group relative flex h-48 cursor-pointer flex-col justify-between overflow-hidden rounded-[24px] border border-white/80 bg-gradient-to-br from-[#FFEAD5] via-[#FFF4EE] to-[#FFE8EE] p-6 shadow-[0_6px_24px_rgba(15,23,42,0.05)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_32px_rgba(255,106,26,0.12)] active:scale-[0.99]"
         >
           {dailyCover && (
-            <img
-              src={coverThumb(dailyCover, 400)}
+            <CoverImage
+              src={dailyCover}
+              size={400}
               alt="每日推荐"
-              decoding="async"
               className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-30 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
             />
           )}
@@ -107,10 +107,10 @@ export function DiscoverView() {
           className="group relative flex h-48 cursor-pointer flex-col justify-between overflow-hidden rounded-[24px] border border-white/80 bg-gradient-to-br from-[#E0F2FE] via-[#F5F9FF] to-[#FFF1F2] p-6 shadow-[0_6px_24px_rgba(15,23,42,0.05)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_32px_rgba(37,99,235,0.10)] active:scale-[0.99]"
         >
           {likedPlaylist?.cover_url && (
-            <img
-              src={coverThumb(likedPlaylist.cover_url, 400)}
+            <CoverImage
+              src={likedPlaylist.cover_url}
+              size={400}
               alt="我喜欢的音乐"
-              decoding="async"
               className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-25 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
             />
           )}
@@ -170,15 +170,12 @@ export function DiscoverView() {
                 className="group cursor-pointer"
               >
                 <div className="relative mb-2.5 aspect-square overflow-hidden rounded-[18px] bg-zinc-100 shadow-xs transition-all duration-200 group-hover:-translate-y-0.5 group-hover:shadow-md">
-                  {pl.cover_url ? (
-                    <img
-                      src={coverThumb(pl.cover_url, 300)}
-                      alt={pl.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                    />
-                  ) : null}
+                  <CoverImage
+                    src={pl.cover_url}
+                    size={300}
+                    alt={pl.name}
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                  />
                   <button
                     type="button"
                     onClick={(e) => void handlePlayPlaylist(e, pl.id)}

@@ -20,6 +20,9 @@ pub enum AppError {
 
     #[error("无效参数: {0}")]
     InvalidInput(String),
+
+    #[error("桌面平台错误: {0}")]
+    Platform(String),
 }
 
 impl AppError {
@@ -31,6 +34,7 @@ impl AppError {
             AppError::Player(_) => "PLAYER_ERROR",
             AppError::Io(_) => "IO_ERROR",
             AppError::InvalidInput(_) => "INVALID_INPUT",
+            AppError::Platform(_) => "PLATFORM_ERROR",
         }
     }
 }

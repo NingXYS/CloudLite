@@ -14,7 +14,7 @@ use crate::models::{
 use crate::player::mpv_ipc::{MpvEvent, MpvIpc};
 use crate::player::queue::PlayQueue;
 use crate::protocol::NcmProtocol;
-use crate::storage::settings::{load_settings, save_settings, AppSettings};
+use crate::storage::settings::{load_settings, update_settings};
 
 #[derive(Debug, Clone)]
 pub enum PlayerBroadcastEvent {
@@ -381,14 +381,11 @@ impl PlayerController {
         if let Some(ref mpv) = guard.mpv {
             let _ = mpv.set_volume(vol);
         }
-        let settings = AppSettings {
-            preferred_quality: guard.preferred_quality,
-            volume: guard.volume,
-            play_mode: guard.queue.mode,
-        };
         let snap = snapshot_from(&guard);
         drop(guard);
-        let _ = save_settings(&settings);
+        let _ = update_settings(|s| {
+            s.volume = vol;
+        });
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
@@ -396,14 +393,11 @@ impl PlayerController {
     pub async fn set_play_mode(&self, mode: PlayMode) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
         guard.queue.mode = mode;
-        let settings = AppSettings {
-            preferred_quality: guard.preferred_quality,
-            volume: guard.volume,
-            play_mode: guard.queue.mode,
-        };
         let snap = snapshot_from(&guard);
         drop(guard);
-        let _ = save_settings(&settings);
+        let _ = update_settings(|s| {
+            s.play_mode = mode;
+        });
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
@@ -412,12 +406,9 @@ impl PlayerController {
         let (has_track, pos, was_paused) = {
             let mut guard = self.inner.lock().await;
             guard.preferred_quality = level;
-            let settings = AppSettings {
-                preferred_quality: guard.preferred_quality,
-                volume: guard.volume,
-                play_mode: guard.queue.mode,
-            };
-            let _ = save_settings(&settings);
+            let _ = update_settings(|s| {
+                s.preferred_quality = level;
+            });
             let snap = snapshot_from(&guard);
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
             (

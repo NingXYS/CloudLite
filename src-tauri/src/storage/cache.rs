@@ -34,6 +34,17 @@ pub fn load_playlists_cache(uid: u64) -> Option<Vec<PlaylistSummary>> {
     Some(cached.playlists)
 }
 
+pub fn load_playlists_cache_stale(uid: u64) -> Option<Vec<PlaylistSummary>> {
+    let path = playlists_path(uid);
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedPlaylists = serde_json::from_str(&content).ok()?;
+    Some(cached.playlists)
+}
+
+pub fn invalidate_playlists_cache(uid: u64) {
+    let _ = fs::remove_file(playlists_path(uid));
+}
+
 pub fn save_playlists_cache(uid: u64, playlists: &[PlaylistSummary]) {
     let dir = cache_dir();
     if fs::create_dir_all(&dir).is_err() {
@@ -56,6 +67,16 @@ pub fn load_playlist_detail_cache(playlist_id: u64) -> Option<PlaylistDetail> {
         return None;
     }
     Some(detail)
+}
+
+pub fn load_playlist_detail_cache_stale(playlist_id: u64) -> Option<PlaylistDetail> {
+    let path = playlist_detail_path(playlist_id);
+    let content = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+pub fn invalidate_playlist_detail_cache(playlist_id: u64) {
+    let _ = fs::remove_file(playlist_detail_path(playlist_id));
 }
 
 pub fn save_playlist_detail_cache(detail: &PlaylistDetail) {
@@ -86,6 +107,12 @@ pub fn load_daily_recommend_cache(
         return None;
     }
     Some(cached)
+}
+
+pub fn load_daily_recommend_cache_stale(uid: u64) -> Option<DailyRecommendResult> {
+    let path = cache_dir().join(format!("daily_recommend_{uid}.json"));
+    let content = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&content).ok()
 }
 
 pub fn save_daily_recommend_cache(uid: u64, data: &DailyRecommendResult) {

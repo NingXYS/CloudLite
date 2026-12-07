@@ -20,27 +20,39 @@ pub enum ClientProfile {
     Android,
 }
 
+fn build_http_client() -> Result<Client, AppError> {
+    Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(15))
+        .pool_idle_timeout(std::time::Duration::from_secs(30))
+        .pool_max_idle_per_host(4)
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| AppError::Protocol(format!("初始化 HTTP 客户端失败: {e}")))
+}
+
 #[derive(Clone)]
 pub struct EapiClient {
-    http: Client,
+    http: Arc<RwLock<Client>>,
     cookies: Arc<RwLock<HashMap<String, String>>>,
     device_id: String,
 }
 
 impl EapiClient {
     pub fn new() -> Result<Self, AppError> {
-        let http = Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .map_err(|e| AppError::Protocol(format!("初始化 HTTP 客户端失败: {e}")))?;
-
+        let http = build_http_client()?;
         let device_id = generate_device_id();
         Ok(Self {
-            http,
+            http: Arc::new(RwLock::new(http)),
             cookies: Arc::new(RwLock::new(HashMap::new())),
             device_id,
         })
+    }
+
+    async fn reset_http_client(&self) {
+        if let Ok(fresh) = build_http_client() {
+            *self.http.write().await = fresh;
+        }
     }
 
     pub async fn set_cookies(&self, new_cookies: HashMap<String, String>) {
@@ -70,8 +82,31 @@ impl EapiClient {
         &self,
         host: &str,
         api_path: &str,
+        payload: Value,
+        profile: ClientProfile,
+    ) -> Result<(Value, HashMap<String, String>), AppError> {
+        self.eapi_post_with_retry(host, api_path, payload, profile, true)
+            .await
+    }
+
+    pub async fn eapi_post_idempotent_connect_only(
+        &self,
+        host: &str,
+        api_path: &str,
+        payload: Value,
+        profile: ClientProfile,
+    ) -> Result<(Value, HashMap<String, String>), AppError> {
+        self.eapi_post_with_retry(host, api_path, payload, profile, false)
+            .await
+    }
+
+    async fn eapi_post_with_retry(
+        &self,
+        host: &str,
+        api_path: &str,
         mut payload: Value,
         profile: ClientProfile,
+        retry_body_errors: bool,
     ) -> Result<(Value, HashMap<String, String>), AppError> {
         let cookie_map = self.cookies.read().await.clone();
         let csrf = cookie_map.get("__csrf").cloned().unwrap_or_default();
@@ -126,69 +161,98 @@ impl EapiClient {
         cookie_parts.push(format!("deviceId={}", self.device_id));
         let cookie_header = cookie_parts.join("; ");
 
-        let resp = self
-            .http
-            .post(&url)
-            .header(USER_AGENT, ua)
-            .header(REFERER, "https://music.163.com/")
-            .header(COOKIE, cookie_header)
-            .form(&[("params", params)])
-            .send()
-            .await
-            .map_err(|e| AppError::Protocol(format!("网络请求失败 ({api_path}): {e}")))?;
+        let backoffs_ms = [300u64, 900u64];
+        let mut last_err: Option<AppError> = None;
 
-        let mut set_cookies = HashMap::new();
-        for val in resp.headers().get_all(reqwest::header::SET_COOKIE) {
-            if let Ok(s) = val.to_str() {
-                if let Some((kv, _)) = s.split_once(';') {
-                    if let Some((k, v)) = kv.split_once('=') {
-                        let k = k.trim().to_string();
-                        let v = v.trim().to_string();
-                        if !k.is_empty() {
-                            set_cookies.insert(k, v);
+        for attempt in 0..=backoffs_ms.len() {
+            let client = self.http.read().await.clone();
+            let send_res = client
+                .post(&url)
+                .header(USER_AGENT, ua)
+                .header(REFERER, "https://music.163.com/")
+                .header(COOKIE, &cookie_header)
+                .form(&[("params", params.as_str())])
+                .send()
+                .await;
+
+            let resp = match send_res {
+                Ok(r) => r,
+                Err(e) => {
+                    let should_retry = e.is_connect()
+                        || (retry_body_errors && (e.is_timeout() || e.is_request()));
+                    last_err = Some(AppError::Protocol(format!("网络请求失败 ({api_path}): {e}")));
+                    if should_retry && attempt < backoffs_ms.len() {
+                        self.reset_http_client().await;
+                        tokio::time::sleep(std::time::Duration::from_millis(backoffs_ms[attempt])).await;
+                        continue;
+                    }
+                    return Err(last_err.unwrap());
+                }
+            };
+
+            let mut set_cookies = HashMap::new();
+            for val in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+                if let Ok(s) = val.to_str() {
+                    if let Some((kv, _)) = s.split_once(';') {
+                        if let Some((k, v)) = kv.split_once('=') {
+                            let k = k.trim().to_string();
+                            let v = v.trim().to_string();
+                            if !k.is_empty() {
+                                set_cookies.insert(k, v);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AppError::Protocol(format!("读取响应失败 ({api_path}): {e}")))?;
+            let status = resp.status();
+            let bytes = match resp.bytes().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = Some(AppError::Protocol(format!("读取响应失败 ({api_path}): {e}")));
+                    if retry_body_errors && attempt < backoffs_ms.len() {
+                        self.reset_http_client().await;
+                        tokio::time::sleep(std::time::Duration::from_millis(backoffs_ms[attempt])).await;
+                        continue;
+                    }
+                    return Err(last_err.unwrap());
+                }
+            };
 
-        if !status.is_success() {
-            return Err(AppError::Protocol(format!(
-                "接口 {api_path} 返回 HTTP {status}"
-            )));
-        }
+            if !status.is_success() {
+                return Err(AppError::Protocol(format!(
+                    "接口 {api_path} 返回 HTTP {status}"
+                )));
+            }
 
-        let json_val: Value = match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(_) => {
-                // 兼容加密响应体
-                let decrypted = eapi_decrypt(&bytes).or_else(|_| {
-                    let s = std::str::from_utf8(&bytes).unwrap_or("").trim();
-                    let raw = hex::decode(s).map_err(|_| {
-                        crate::protocol::crypto::CryptoError::DecryptFailed
-                    })?;
-                    eapi_decrypt(&raw)
-                });
-                match decrypted {
-                    Ok(plain) => serde_json::from_slice(&plain).map_err(|e| {
-                        AppError::Protocol(format!("解析解密响应 JSON 失败 ({api_path}): {e}"))
-                    })?,
-                    Err(e) => {
-                        return Err(AppError::Protocol(format!(
-                            "解析响应失败 ({api_path}): {e}"
-                        )))
+            let json_val: Value = match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    // 兼容加密响应体
+                    let decrypted = eapi_decrypt(&bytes).or_else(|_| {
+                        let s = std::str::from_utf8(&bytes).unwrap_or("").trim();
+                        let raw = hex::decode(s).map_err(|_| {
+                            crate::protocol::crypto::CryptoError::DecryptFailed
+                        })?;
+                        eapi_decrypt(&raw)
+                    });
+                    match decrypted {
+                        Ok(plain) => serde_json::from_slice(&plain).map_err(|e| {
+                            AppError::Protocol(format!("解析解密响应 JSON 失败 ({api_path}): {e}"))
+                        })?,
+                        Err(e) => {
+                            return Err(AppError::Protocol(format!(
+                                "解析响应失败 ({api_path}): {e}"
+                            )))
+                        }
                     }
                 }
-            }
-        };
+            };
 
-        Ok((json_val, set_cookies))
+            return Ok((json_val, set_cookies));
+        }
+
+        Err(last_err.unwrap_or_else(|| AppError::Protocol(format!("网络请求失败 ({api_path})"))))
     }
 }
 
