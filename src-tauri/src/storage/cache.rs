@@ -1,0 +1,178 @@
+use std::fs;
+use std::path::PathBuf;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary};
+use crate::storage::cache_dir;
+
+const PLAYLIST_CACHE_TTL_SECS: i64 = 1800; // 30 分钟
+const LYRIC_CACHE_TTL_SECS: i64 = 7 * 24 * 3600; // 7 天
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedPlaylists {
+    updated_at: i64,
+    playlists: Vec<PlaylistSummary>,
+}
+
+fn playlists_path(uid: u64) -> PathBuf {
+    cache_dir().join(format!("playlists_{uid}.json"))
+}
+
+fn playlist_detail_path(playlist_id: u64) -> PathBuf {
+    cache_dir().join(format!("playlist_{playlist_id}.json"))
+}
+
+pub fn load_playlists_cache(uid: u64) -> Option<Vec<PlaylistSummary>> {
+    let path = playlists_path(uid);
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedPlaylists = serde_json::from_str(&content).ok()?;
+    if Utc::now().timestamp() - cached.updated_at > PLAYLIST_CACHE_TTL_SECS {
+        return None;
+    }
+    Some(cached.playlists)
+}
+
+pub fn save_playlists_cache(uid: u64, playlists: &[PlaylistSummary]) {
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let payload = CachedPlaylists {
+        updated_at: Utc::now().timestamp(),
+        playlists: playlists.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = fs::write(playlists_path(uid), json);
+    }
+}
+
+pub fn load_playlist_detail_cache(playlist_id: u64) -> Option<PlaylistDetail> {
+    let path = playlist_detail_path(playlist_id);
+    let content = fs::read_to_string(path).ok()?;
+    let detail: PlaylistDetail = serde_json::from_str(&content).ok()?;
+    if Utc::now().timestamp() - detail.updated_at > PLAYLIST_CACHE_TTL_SECS {
+        return None;
+    }
+    Some(detail)
+}
+
+pub fn save_playlist_detail_cache(detail: &PlaylistDetail) {
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(detail) {
+        let _ = fs::write(playlist_detail_path(detail.summary.id), json);
+    }
+}
+
+pub fn clear_all_cache() {
+    let dir = cache_dir();
+    if dir.exists() {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+pub fn load_daily_recommend_cache(
+    uid: u64,
+    expected_day_key: &str,
+) -> Option<DailyRecommendResult> {
+    let path = cache_dir().join(format!("daily_recommend_{uid}.json"));
+    let content = fs::read_to_string(path).ok()?;
+    let cached: DailyRecommendResult = serde_json::from_str(&content).ok()?;
+    if cached.day_key != expected_day_key {
+        return None;
+    }
+    Some(cached)
+}
+
+pub fn save_daily_recommend_cache(uid: u64, data: &DailyRecommendResult) {
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(data) {
+        let _ = fs::write(dir.join(format!("daily_recommend_{uid}.json")), json);
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedLyric {
+    updated_at: i64,
+    data: LyricData,
+}
+
+pub fn load_lyric_cache(song_id: u64) -> Option<LyricData> {
+    let path = cache_dir().join("lyrics").join(format!("{song_id}.json"));
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedLyric = serde_json::from_str(&content).ok()?;
+    if Utc::now().timestamp() - cached.updated_at > LYRIC_CACHE_TTL_SECS {
+        return None;
+    }
+    Some(cached.data)
+}
+
+pub fn save_lyric_cache(data: &LyricData) {
+    let dir = cache_dir().join("lyrics");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let payload = CachedLyric {
+        updated_at: Utc::now().timestamp(),
+        data: data.clone(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = fs::write(dir.join(format!("{}.json", data.song_id)), json);
+    }
+}
+
+pub fn invalidate_playlist_caches() {
+    let dir = cache_dir();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("playlist_") && name.ends_with(".json") {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedLikedIds {
+    updated_at: i64,
+    ids: Vec<u64>,
+}
+
+pub fn load_liked_ids_cache(uid: u64) -> Option<Vec<u64>> {
+    let path = cache_dir().join(format!("liked_ids_{uid}.json"));
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedLikedIds = serde_json::from_str(&content).ok()?;
+    if Utc::now().timestamp() - cached.updated_at > PLAYLIST_CACHE_TTL_SECS {
+        return None;
+    }
+    Some(cached.ids)
+}
+
+pub fn save_liked_ids_cache(uid: u64, ids: &[u64]) {
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let payload = CachedLikedIds {
+        updated_at: Utc::now().timestamp(),
+        ids: ids.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = fs::write(dir.join(format!("liked_ids_{uid}.json")), json);
+    }
+}
+
+pub fn invalidate_liked_ids_cache(uid: u64) {
+    let _ = fs::remove_file(cache_dir().join(format!("liked_ids_{uid}.json")));
+}

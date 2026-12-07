@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Frontend build & caches
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+**/*.rs.bk
+
+# Packaged installers (publish via GitHub Releases instead of Git)
+*.deb
+*.rpm
+*.AppImage
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local environment & sensitive files
+.env
+.env.*
+!.env.example
+session.json
+
+# Local agent / design scratch & stray personal assets
+.agents/
+.stitch/
+微信图片_*.jpg
+
+# Editor & IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
