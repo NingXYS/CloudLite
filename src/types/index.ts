@@ -1,4 +1,12 @@
-export type QualityLevel = "standard" | "exhigh" | "lossless" | "hires";
+export type QualityLevel =
+  | "standard"
+  | "higher"
+  | "exhigh"
+  | "lossless"
+  | "hires"
+  | "jyeffect"
+  | "sky"
+  | "jymaster";
 export type PlayMode = "sequence" | "repeat_one" | "shuffle";
 export type PlaybackStatus = "idle" | "loading" | "playing" | "paused" | "error";
 
@@ -36,13 +44,16 @@ export interface PlaylistSummary {
   is_liked: boolean;
   subscribed: boolean;
   creator_name: string;
+  creator_id?: number | null;
 }
 
 export interface Track {
   id: number;
   name: string;
   artists: string[];
+  artist_ids?: number[];
   album: string;
+  album_id?: number | null;
   cover_url: string;
   duration_ms: number;
   fee: number;
@@ -59,6 +70,71 @@ export interface PlaylistDetail {
 export interface SearchResult {
   tracks: Track[];
   total: number;
+}
+
+export type SearchTab = "song" | "artist" | "album" | "playlist";
+
+export interface ArtistSummary {
+  id: number;
+  name: string;
+  alias: string[];
+  avatar_url: string;
+  album_count: number;
+  music_count: number;
+}
+
+export interface AlbumSummary {
+  id: number;
+  name: string;
+  cover_url: string;
+  artist_name: string;
+  artist_id: number | null;
+  publish_time: number;
+  track_count: number;
+  sub_type: string | null;
+}
+
+export interface SearchPlaylistItem {
+  id: number;
+  name: string;
+  cover_url: string;
+  track_count: number;
+  play_count: number;
+  creator_name: string;
+  description: string | null;
+}
+
+export interface SearchArtistsResult {
+  artists: ArtistSummary[];
+  total: number;
+}
+
+export interface SearchAlbumsResult {
+  albums: AlbumSummary[];
+  total: number;
+}
+
+export interface SearchPlaylistsResult {
+  playlists: SearchPlaylistItem[];
+  total: number;
+}
+
+export interface ArtistDetail {
+  artist: ArtistSummary;
+  brief_desc: string;
+  hot_tracks: Track[];
+}
+
+export interface ArtistAlbumsPage {
+  albums: AlbumSummary[];
+  has_more: boolean;
+}
+
+export interface AlbumDetail {
+  album: AlbumSummary;
+  company: string | null;
+  description: string;
+  tracks: Track[];
 }
 
 export interface ActualQualityInfo {
@@ -87,6 +163,10 @@ export interface ProgressPayload {
   position_secs: number;
   duration_secs: number;
   buffering: boolean;
+}
+
+export interface PlayerStateEvent extends Omit<PlayerSnapshot, "queue"> {
+  queue?: Track[];
 }
 
 export interface NoticePayload {

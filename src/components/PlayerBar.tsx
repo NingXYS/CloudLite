@@ -17,7 +17,7 @@ import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import type { PlayMode } from "../types";
-import { QUALITY_META } from "../utils/qualityStyle";
+import { getQualityMeta } from "../utils/qualityStyle";
 import { CapsuleSlider } from "./CapsuleSlider";
 import { CoverImage } from "./CoverImage";
 import { QualityMenu } from "./QualityMenu";
@@ -162,9 +162,9 @@ export function PlayerBar() {
             {aq && (
               <div className="mt-0.5 flex items-center gap-1 text-[10px]">
                 <span
-                  className={`font-mono-num rounded-full border px-1.5 py-0.2 font-semibold ${QUALITY_META[aq.level].badgeClass}`}
+                  className={`font-mono-num rounded-full border px-1.5 py-0.2 font-semibold ${getQualityMeta(aq.level).badgeClass}`}
                 >
-                  {QUALITY_META[aq.level].label} · {aq.format.toUpperCase()}
+                  {getQualityMeta(aq.level).label} · {aq.format.toUpperCase()}
                   {aq.bitrate_kbps > 0 ? ` · ${aq.bitrate_kbps}k` : ""}
                 </span>
                 {aq.is_trial && (

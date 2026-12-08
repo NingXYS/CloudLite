@@ -9,7 +9,7 @@ use tracing::{info, warn};
 use crate::error::AppError;
 use crate::models::{
     ActualQualityInfo, NoticePayload, PlayMode, PlaybackStatus, PlayerSnapshot, ProgressPayload,
-    QualityLevel, Track,
+    QualityLevel, StreamInfo, Track,
 };
 use crate::player::mpv_ipc::{MpvEvent, MpvIpc};
 use crate::player::queue::PlayQueue;
@@ -36,6 +36,7 @@ struct PlayerInner {
     pending_pause_after_load: bool,
     retry_count: u8,
     consecutive_skip_count: usize,
+    load_seq: u64,
     mpv: Option<MpvIpc>,
 }
 
@@ -66,6 +67,7 @@ impl PlayerController {
             pending_pause_after_load: false,
             retry_count: 0,
             consecutive_skip_count: 0,
+            load_seq: 0,
             mpv: None,
         };
 
@@ -133,7 +135,7 @@ impl PlayerController {
                         } else {
                             PlaybackStatus::Playing
                         };
-                        let snap = snapshot_from(&guard);
+                        let snap = snapshot_meta_from(&guard);
                         drop(guard);
                         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                     }
@@ -143,7 +145,7 @@ impl PlayerController {
                     if let Some(ref mut aq) = guard.actual_quality {
                         if aq.sample_rate_hz != sample_rate {
                             aq.sample_rate_hz = sample_rate;
-                            let snap = snapshot_from(&guard);
+                            let snap = snapshot_meta_from(&guard);
                             drop(guard);
                             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                         }
@@ -173,19 +175,24 @@ impl PlayerController {
                         if let Some(pos) = seek_to {
                             let _ = mpv.seek_absolute(pos);
                         }
-                        if pause_after {
-                            let _ = mpv.set_pause(true);
-                        }
+                        let _ = mpv.set_pause(pause_after);
                     }
-                    let snap = snapshot_from(&guard);
+                    let snap = snapshot_meta_from(&guard);
                     drop(guard);
                     let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                 }
                 MpvEvent::EndFile { reason } => {
+                    let seq = self.inner.lock().await.load_seq;
                     if reason == "eof" {
-                        let _ = self.play_next_internal(false).await;
+                        let ctrl = Arc::clone(&self);
+                        tokio::spawn(async move {
+                            let _ = ctrl.play_next_internal_if_seq(false, Some(seq)).await;
+                        });
                     } else if reason == "error" {
-                        self.handle_stream_error().await;
+                        let ctrl = Arc::clone(&self);
+                        tokio::spawn(async move {
+                            ctrl.handle_stream_error(seq).await;
+                        });
                     }
                 }
                 MpvEvent::ProcessExited => {
@@ -194,7 +201,7 @@ impl PlayerController {
                     guard.mpv = None;
                     if guard.status == PlaybackStatus::Playing {
                         guard.status = PlaybackStatus::Paused;
-                        let snap = snapshot_from(&guard);
+                        let snap = snapshot_meta_from(&guard);
                         drop(guard);
                         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                     }
@@ -204,9 +211,12 @@ impl PlayerController {
         }
     }
 
-    async fn handle_stream_error(self: &Arc<Self>) {
+    async fn handle_stream_error(self: &Arc<Self>, expected_seq: u64) {
         let (track_opt, pos, can_retry) = {
             let mut guard = self.inner.lock().await;
+            if guard.load_seq != expected_seq {
+                return;
+            }
             let can = guard.retry_count == 0;
             if can {
                 guard.retry_count = 1;
@@ -227,12 +237,17 @@ impl PlayerController {
             }
         }
 
-        let _ = self.play_next_internal(false).await;
+        let _ = self.play_next_internal_if_seq(false, Some(expected_seq)).await;
     }
 
     pub async fn get_state(&self) -> PlayerSnapshot {
         let guard = self.inner.lock().await;
-        snapshot_from(&guard)
+        snapshot_with_queue(&guard)
+    }
+
+    pub async fn current_track_id(&self) -> Option<u64> {
+        let guard = self.inner.lock().await;
+        guard.queue.current().map(|t| t.id)
     }
 
     pub async fn play_playlist(
@@ -244,6 +259,8 @@ impl PlayerController {
             let mut guard = self.inner.lock().await;
             guard.queue.replace_and_select(tracks, start_index);
             guard.consecutive_skip_count = 0;
+            let snap = snapshot_with_queue(&guard);
+            let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         }
         self.load_current_track(None, false, false).await
     }
@@ -253,6 +270,8 @@ impl PlayerController {
             let mut guard = self.inner.lock().await;
             guard.queue.insert_next_and_select(track);
             guard.consecutive_skip_count = 0;
+            let snap = snapshot_with_queue(&guard);
+            let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         }
         self.load_current_track(None, false, false).await
     }
@@ -260,7 +279,7 @@ impl PlayerController {
     pub async fn enqueue_next(&self, track: Track) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
         guard.queue.enqueue_next(track);
-        let snap = snapshot_from(&guard);
+        let snap = snapshot_with_queue(&guard);
         drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
@@ -269,7 +288,7 @@ impl PlayerController {
     pub async fn enqueue_tail(&self, track: Track) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
         guard.queue.enqueue_tail(track);
-        let snap = snapshot_from(&guard);
+        let snap = snapshot_with_queue(&guard);
         drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
@@ -281,6 +300,7 @@ impl PlayerController {
             let removed_cur = guard.queue.remove_at(index);
             let has_next = guard.queue.current().is_some();
             if !has_next {
+                guard.load_seq = guard.load_seq.wrapping_add(1);
                 guard.status = PlaybackStatus::Idle;
                 guard.actual_quality = None;
                 guard.position_secs = 0.0;
@@ -289,7 +309,7 @@ impl PlayerController {
                     let _ = mpv.stop();
                 }
             }
-            let snap = snapshot_from(&guard);
+            let snap = snapshot_with_queue(&guard);
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
             (removed_cur, has_next)
         };
@@ -302,6 +322,7 @@ impl PlayerController {
 
     pub async fn clear_queue(&self) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
+        guard.load_seq = guard.load_seq.wrapping_add(1);
         guard.queue.clear();
         guard.status = PlaybackStatus::Idle;
         guard.actual_quality = None;
@@ -310,31 +331,43 @@ impl PlayerController {
         if let Some(ref mpv) = guard.mpv {
             let _ = mpv.stop();
         }
-        let snap = snapshot_from(&guard);
+        let snap = snapshot_with_queue(&guard);
         drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
 
     pub async fn toggle_pause(self: &Arc<Self>) -> Result<(), AppError> {
-        let (is_paused, has_track, has_mpv) = {
-            let guard = self.inner.lock().await;
-            (
-                guard.status == PlaybackStatus::Paused,
-                guard.queue.current().is_some(),
-                guard.mpv.is_some(),
-            )
-        };
-        if !has_track {
+        let mut guard = self.inner.lock().await;
+        if guard.queue.current().is_none() {
             return Ok(());
         }
-        if !has_mpv {
+        if guard.status == PlaybackStatus::Loading {
+            guard.pending_pause_after_load = !guard.pending_pause_after_load;
+            return Ok(());
+        }
+        if guard.mpv.is_none() {
+            drop(guard);
             return self.load_current_track(None, false, false).await;
         }
-        let guard = self.inner.lock().await;
-        if let Some(ref mpv) = guard.mpv {
-            mpv.set_pause(!is_paused)?;
+        let target_paused = guard.status != PlaybackStatus::Paused;
+        let res = guard
+            .mpv
+            .as_ref()
+            .expect("mpv checked above")
+            .set_pause(target_paused);
+        if let Err(e) = res {
+            guard.mpv = None;
+            return Err(e);
         }
+        guard.status = if target_paused {
+            PlaybackStatus::Paused
+        } else {
+            PlaybackStatus::Playing
+        };
+        let snap = snapshot_meta_from(&guard);
+        drop(guard);
+        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
 
@@ -381,7 +414,7 @@ impl PlayerController {
         if let Some(ref mpv) = guard.mpv {
             let _ = mpv.set_volume(vol);
         }
-        let snap = snapshot_from(&guard);
+        let snap = snapshot_meta_from(&guard);
         drop(guard);
         let _ = update_settings(|s| {
             s.volume = vol;
@@ -393,7 +426,7 @@ impl PlayerController {
     pub async fn set_play_mode(&self, mode: PlayMode) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
         guard.queue.mode = mode;
-        let snap = snapshot_from(&guard);
+        let snap = snapshot_meta_from(&guard);
         drop(guard);
         let _ = update_settings(|s| {
             s.play_mode = mode;
@@ -409,7 +442,7 @@ impl PlayerController {
             let _ = update_settings(|s| {
                 s.preferred_quality = level;
             });
-            let snap = snapshot_from(&guard);
+            let snap = snapshot_meta_from(&guard);
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
             (
                 guard.queue.current().is_some(),
@@ -425,8 +458,21 @@ impl PlayerController {
     }
 
     async fn play_next_internal(self: &Arc<Self>, manual: bool) -> Result<(), AppError> {
+        self.play_next_internal_if_seq(manual, None).await
+    }
+
+    async fn play_next_internal_if_seq(
+        self: &Arc<Self>,
+        manual: bool,
+        expected_seq: Option<u64>,
+    ) -> Result<(), AppError> {
         let next_idx = {
             let mut guard = self.inner.lock().await;
+            if let Some(seq) = expected_seq {
+                if guard.load_seq != seq {
+                    return Ok(());
+                }
+            }
             if manual {
                 guard.consecutive_skip_count = 0;
             }
@@ -435,11 +481,81 @@ impl PlayerController {
         if let Some(idx) = next_idx {
             {
                 let mut guard = self.inner.lock().await;
+                if let Some(seq) = expected_seq {
+                    if guard.load_seq != seq {
+                        return Ok(());
+                    }
+                }
                 guard.queue.current_index = Some(idx);
             }
             self.load_current_track(None, false, false).await?;
         }
         Ok(())
+    }
+
+    async fn resolve_stream_with_fallback(
+        &self,
+        song_id: u64,
+        preferred: QualityLevel,
+    ) -> Result<Option<(StreamInfo, bool)>, AppError> {
+        let mut first_trial: Option<StreamInfo> = None;
+        let mut first_err: Option<AppError> = None;
+        let mut any_ok = false;
+
+        match self.protocol.get_song_url(song_id, preferred).await {
+            Ok(Some(s)) if !s.url.is_empty() => {
+                any_ok = true;
+                if !s.is_trial {
+                    return Ok(Some((s, false)));
+                }
+                first_trial = Some(s);
+            }
+            Ok(_) => {
+                any_ok = true;
+            }
+            Err(e) => {
+                if is_network_transport_error(&e) {
+                    return Err(e);
+                }
+                first_err = Some(e);
+            }
+        }
+
+        for &fb in preferred.fallback_levels() {
+            match self.protocol.get_song_url(song_id, fb).await {
+                Ok(Some(s)) if !s.url.is_empty() => {
+                    any_ok = true;
+                    if !s.is_trial {
+                        return Ok(Some((s, true)));
+                    }
+                    if first_trial.is_none() {
+                        first_trial = Some(s);
+                    }
+                }
+                Ok(_) => {
+                    any_ok = true;
+                }
+                Err(e) => {
+                    if is_network_transport_error(&e) {
+                        return Err(e);
+                    }
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        if let Some(trial) = first_trial {
+            let fell_back = trial.level != preferred;
+            return Ok(Some((trial, fell_back)));
+        }
+        if !any_ok {
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+        }
+        Ok(None)
     }
 
     async fn load_current_track(
@@ -450,9 +566,18 @@ impl PlayerController {
     ) -> Result<(), AppError> {
         self.ensure_mpv().await?;
 
+        let seq = {
+            let mut guard = self.inner.lock().await;
+            guard.load_seq = guard.load_seq.wrapping_add(1);
+            guard.load_seq
+        };
+
         loop {
             let (track, preferred_quality) = {
                 let mut guard = self.inner.lock().await;
+                if guard.load_seq != seq {
+                    return Ok(());
+                }
                 let track = guard
                     .queue
                     .current()
@@ -466,19 +591,25 @@ impl PlayerController {
                 if !is_retry {
                     guard.retry_count = 0;
                 }
-                let snap = snapshot_from(&guard);
+                let snap = snapshot_meta_from(&guard);
                 let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                 (track, guard.preferred_quality)
             };
 
-            let stream = self
-                .protocol
-                .get_song_url(track.id, preferred_quality)
+            let resolved = self
+                .resolve_stream_with_fallback(track.id, preferred_quality)
                 .await?;
 
-            let stream = match stream {
-                Some(s) if !s.url.is_empty() => s,
-                _ => {
+            {
+                let guard = self.inner.lock().await;
+                if guard.load_seq != seq {
+                    return Ok(());
+                }
+            }
+
+            let (stream, fell_back) = match resolved {
+                Some((s, fb)) => (s, fb),
+                None => {
                     let next_idx = {
                         let mut guard = self.inner.lock().await;
                         guard.consecutive_skip_count += 1;
@@ -503,7 +634,7 @@ impl PlayerController {
                     } else {
                         let mut guard = self.inner.lock().await;
                         guard.status = PlaybackStatus::Error;
-                        let snap = snapshot_from(&guard);
+                        let snap = snapshot_meta_from(&guard);
                         drop(guard);
                         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                         return Err(AppError::Player(
@@ -513,7 +644,22 @@ impl PlayerController {
                 }
             };
 
+            if fell_back && stream.level != preferred_quality {
+                let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
+                    kind: "quality_fallback".to_string(),
+                    message: format!(
+                        "《{}》暂不支持{}，已自动切换为{}",
+                        track.name,
+                        preferred_quality.display_name(),
+                        stream.level.display_name()
+                    ),
+                }));
+            }
+
             let mut guard = self.inner.lock().await;
+            if guard.load_seq != seq {
+                return Ok(());
+            }
             guard.consecutive_skip_count = 0;
             guard.actual_quality = Some(ActualQualityInfo {
                 level: stream.level,
@@ -522,10 +668,15 @@ impl PlayerController {
                 sample_rate_hz: None,
                 is_trial: stream.is_trial,
             });
+            let pause_now = guard.pending_pause_after_load;
             if let Some(ref mpv) = guard.mpv {
-                mpv.load_url(&stream.url)?;
+                if let Err(e) = mpv.load_url(&stream.url) {
+                    guard.mpv = None;
+                    return Err(e);
+                }
+                let _ = mpv.set_pause(pause_now);
             }
-            let snap = snapshot_from(&guard);
+            let snap = snapshot_meta_from(&guard);
             drop(guard);
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
             return Ok(());
@@ -540,12 +691,12 @@ impl PlayerController {
     }
 }
 
-fn snapshot_from(inner: &PlayerInner) -> PlayerSnapshot {
+fn snapshot_meta_from(inner: &PlayerInner) -> PlayerSnapshot {
     PlayerSnapshot {
         status: inner.status,
         current_track: inner.queue.current().cloned(),
         current_index: inner.queue.current_index,
-        queue: inner.queue.items.clone(),
+        queue: None,
         preferred_quality: inner.preferred_quality,
         actual_quality: inner.actual_quality.clone(),
         play_mode: inner.queue.mode,
@@ -553,5 +704,286 @@ fn snapshot_from(inner: &PlayerInner) -> PlayerSnapshot {
         position_secs: inner.position_secs,
         duration_secs: inner.duration_secs,
         buffering: inner.buffering,
+    }
+}
+
+fn snapshot_with_queue(inner: &PlayerInner) -> PlayerSnapshot {
+    let mut snap = snapshot_meta_from(inner);
+    snap.queue = Some(inner.queue.items.clone());
+    snap
+}
+
+fn is_network_transport_error(err: &AppError) -> bool {
+    let msg = err.to_string();
+    msg.contains("网络请求失败") || msg.contains("读取响应失败")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::collections::HashMap;
+
+    struct MockProtocol {
+        responses: HashMap<QualityLevel, Option<StreamInfo>>,
+    }
+
+    impl MockProtocol {
+        fn stream(level: QualityLevel, is_trial: bool) -> StreamInfo {
+            StreamInfo {
+                song_id: 1,
+                url: format!("https://example.com/{}.flac", level.as_str()),
+                level,
+                format: "flac".to_string(),
+                bitrate_kbps: 1411,
+                size_bytes: 1024,
+                duration_ms: 200_000,
+                is_trial,
+                trial_start_ms: None,
+                trial_end_ms: None,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl NcmProtocol for MockProtocol {
+        async fn set_cookies(&self, _cookies: HashMap<String, String>) {}
+        async fn clear_cookies(&self) {}
+        async fn export_cookies(&self) -> HashMap<String, String> {
+            HashMap::new()
+        }
+        async fn has_session(&self) -> bool {
+            false
+        }
+        async fn create_qr_key(&self) -> Result<crate::models::QrCreateResult, AppError> {
+            unreachable!()
+        }
+        async fn poll_qr_status(
+            &self,
+            _unikey: &str,
+        ) -> Result<(crate::models::QrPollResult, Option<HashMap<String, String>>), AppError> {
+            unreachable!()
+        }
+        async fn get_account(&self) -> Result<Option<crate::models::UserProfile>, AppError> {
+            unreachable!()
+        }
+        async fn get_user_playlists(
+            &self,
+            _uid: u64,
+        ) -> Result<Vec<crate::models::PlaylistSummary>, AppError> {
+            unreachable!()
+        }
+        async fn get_playlist_detail(
+            &self,
+            _playlist_id: u64,
+        ) -> Result<crate::models::PlaylistDetail, AppError> {
+            unreachable!()
+        }
+        async fn get_playlist_preview(
+            &self,
+            _playlist_id: u64,
+            _limit: usize,
+        ) -> Result<Vec<Track>, AppError> {
+            unreachable!()
+        }
+        async fn search_tracks(
+            &self,
+            _keyword: &str,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<crate::models::SearchResult, AppError> {
+            unreachable!()
+        }
+        async fn search_artists(
+            &self,
+            _keyword: &str,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<crate::models::SearchArtistsResult, AppError> {
+            unreachable!()
+        }
+        async fn search_albums(
+            &self,
+            _keyword: &str,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<crate::models::SearchAlbumsResult, AppError> {
+            unreachable!()
+        }
+        async fn search_playlists(
+            &self,
+            _keyword: &str,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<crate::models::SearchPlaylistsResult, AppError> {
+            unreachable!()
+        }
+        async fn get_artist_detail(
+            &self,
+            _artist_id: u64,
+        ) -> Result<crate::models::ArtistDetail, AppError> {
+            unreachable!()
+        }
+        async fn get_artist_albums(
+            &self,
+            _artist_id: u64,
+            _limit: u32,
+            _offset: u32,
+        ) -> Result<crate::models::ArtistAlbumsPage, AppError> {
+            unreachable!()
+        }
+        async fn get_album_detail(
+            &self,
+            _album_id: u64,
+        ) -> Result<crate::models::AlbumDetail, AppError> {
+            unreachable!()
+        }
+        async fn subscribe_playlist(
+            &self,
+            _playlist_id: u64,
+            _subscribe: bool,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn get_song_url(
+            &self,
+            _song_id: u64,
+            level: QualityLevel,
+        ) -> Result<Option<StreamInfo>, AppError> {
+            Ok(self.responses.get(&level).cloned().flatten())
+        }
+        async fn get_daily_recommend(
+            &self,
+        ) -> Result<crate::models::DailyRecommendResult, AppError> {
+            unreachable!()
+        }
+        async fn get_song_lyric(&self, _song_id: u64) -> Result<crate::models::LyricData, AppError> {
+            unreachable!()
+        }
+        async fn get_liked_song_ids(&self, _uid: u64) -> Result<Vec<u64>, AppError> {
+            unreachable!()
+        }
+        async fn set_song_like(&self, _song_id: u64, _like: bool) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn manipulate_playlist_tracks(
+            &self,
+            _playlist_id: u64,
+            _track_ids: &[u64],
+            _add: bool,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn update_playlist_track_order(
+            &self,
+            _playlist_id: u64,
+            _track_ids: &[u64],
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn create_playlist(
+            &self,
+            _name: &str,
+            _privacy: bool,
+        ) -> Result<crate::models::PlaylistSummary, AppError> {
+            unreachable!()
+        }
+        async fn rename_playlist(&self, _playlist_id: u64, _name: &str) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn delete_playlist(&self, _playlist_id: u64) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn get_song_comments(
+            &self,
+            _song_id: u64,
+            _limit: u32,
+            _offset: u32,
+            _before_time: i64,
+        ) -> Result<crate::models::CommentsPage, AppError> {
+            unreachable!()
+        }
+        async fn post_song_comment(
+            &self,
+            _song_id: u64,
+            _content: &str,
+        ) -> Result<Option<crate::models::SongComment>, AppError> {
+            unreachable!()
+        }
+        async fn reply_song_comment(
+            &self,
+            _song_id: u64,
+            _comment_id: u64,
+            _content: &str,
+        ) -> Result<Option<crate::models::SongComment>, AppError> {
+            unreachable!()
+        }
+        async fn delete_song_comment(
+            &self,
+            _song_id: u64,
+            _comment_id: u64,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+        async fn like_song_comment(
+            &self,
+            _song_id: u64,
+            _comment_id: u64,
+            _like: bool,
+        ) -> Result<(), AppError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resolve_stream_direct_and_fallback() {
+        let mut map = HashMap::new();
+        map.insert(QualityLevel::Jymaster, Some(MockProtocol::stream(QualityLevel::Jymaster, false)));
+        let ctrl = PlayerController::new(Arc::new(MockProtocol { responses: map }));
+        let (stream, fell_back) = ctrl
+            .resolve_stream_with_fallback(1, QualityLevel::Jymaster)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream.level, QualityLevel::Jymaster);
+        assert!(!fell_back);
+
+        let mut map2 = HashMap::new();
+        map2.insert(QualityLevel::Sky, None);
+        map2.insert(QualityLevel::Hires, None);
+        map2.insert(QualityLevel::Lossless, Some(MockProtocol::stream(QualityLevel::Lossless, false)));
+        let ctrl2 = PlayerController::new(Arc::new(MockProtocol { responses: map2 }));
+        let (stream2, fell_back2) = ctrl2
+            .resolve_stream_with_fallback(1, QualityLevel::Sky)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream2.level, QualityLevel::Lossless);
+        assert!(fell_back2);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_stream_prefers_full_over_trial_and_none() {
+        let mut map = HashMap::new();
+        map.insert(QualityLevel::Jymaster, Some(MockProtocol::stream(QualityLevel::Jymaster, true)));
+        map.insert(QualityLevel::Lossless, Some(MockProtocol::stream(QualityLevel::Lossless, false)));
+        let ctrl = PlayerController::new(Arc::new(MockProtocol { responses: map }));
+        let (stream, fell_back) = ctrl
+            .resolve_stream_with_fallback(1, QualityLevel::Jymaster)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream.level, QualityLevel::Lossless);
+        assert!(!stream.is_trial);
+        assert!(fell_back);
+
+        let ctrl_empty = PlayerController::new(Arc::new(MockProtocol {
+            responses: HashMap::new(),
+        }));
+        let res = ctrl_empty
+            .resolve_stream_with_fallback(1, QualityLevel::Jymaster)
+            .await
+            .unwrap();
+        assert!(res.is_none());
     }
 }

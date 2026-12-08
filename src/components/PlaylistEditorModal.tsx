@@ -62,6 +62,7 @@ export function PlaylistEditorModal({ mode, onClose }: PlaylistEditorModalProps)
 
   return (
     <div
+      data-modal-open="true"
       onClick={onClose}
       className="fixed inset-0 z-55 flex items-center justify-center bg-black/25 px-4 backdrop-blur-xs"
     >

@@ -46,6 +46,8 @@ pub struct PlaylistSummary {
     pub is_liked: bool,
     pub subscribed: bool,
     pub creator_name: String,
+    #[serde(default)]
+    pub creator_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,7 +55,11 @@ pub struct Track {
     pub id: u64,
     pub name: String,
     pub artists: Vec<String>,
+    #[serde(default)]
+    pub artist_ids: Vec<u64>,
     pub album: String,
+    #[serde(default)]
+    pub album_id: Option<u64>,
     pub cover_url: String,
     pub duration_ms: u64,
     pub fee: i64,
@@ -74,13 +80,89 @@ pub struct SearchResult {
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistSummary {
+    pub id: u64,
+    pub name: String,
+    pub alias: Vec<String>,
+    pub avatar_url: String,
+    pub album_count: u64,
+    pub music_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumSummary {
+    pub id: u64,
+    pub name: String,
+    pub cover_url: String,
+    pub artist_name: String,
+    pub artist_id: Option<u64>,
+    pub publish_time: i64,
+    pub track_count: u64,
+    pub sub_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchPlaylistItem {
+    pub id: u64,
+    pub name: String,
+    pub cover_url: String,
+    pub track_count: u64,
+    pub play_count: u64,
+    pub creator_name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchArtistsResult {
+    pub artists: Vec<ArtistSummary>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchAlbumsResult {
+    pub albums: Vec<AlbumSummary>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchPlaylistsResult {
+    pub playlists: Vec<SearchPlaylistItem>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistDetail {
+    pub artist: ArtistSummary,
+    pub brief_desc: String,
+    pub hot_tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistAlbumsPage {
+    pub albums: Vec<AlbumSummary>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbumDetail {
+    pub album: AlbumSummary,
+    pub company: Option<String>,
+    pub description: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QualityLevel {
     Standard,
+    Higher,
     Exhigh,
     Lossless,
     Hires,
+    Jyeffect,
+    Sky,
+    Jymaster,
 }
 
 impl Default for QualityLevel {
@@ -93,19 +175,52 @@ impl QualityLevel {
     pub fn as_str(&self) -> &'static str {
         match self {
             QualityLevel::Standard => "standard",
+            QualityLevel::Higher => "higher",
             QualityLevel::Exhigh => "exhigh",
             QualityLevel::Lossless => "lossless",
             QualityLevel::Hires => "hires",
+            QualityLevel::Jyeffect => "jyeffect",
+            QualityLevel::Sky => "sky",
+            QualityLevel::Jymaster => "jymaster",
         }
     }
 
     pub fn from_api_str(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "standard" => QualityLevel::Standard,
+            "higher" => QualityLevel::Higher,
             "exhigh" => QualityLevel::Exhigh,
             "lossless" => QualityLevel::Lossless,
             "hires" => QualityLevel::Hires,
+            "jyeffect" => QualityLevel::Jyeffect,
+            "sky" => QualityLevel::Sky,
+            "jymaster" => QualityLevel::Jymaster,
             _ => QualityLevel::Standard,
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            QualityLevel::Standard => "标准",
+            QualityLevel::Higher => "较高 192k",
+            QualityLevel::Exhigh => "极高 320k",
+            QualityLevel::Lossless => "无损 FLAC",
+            QualityLevel::Hires => "Hi-Res",
+            QualityLevel::Jyeffect => "高清环绕",
+            QualityLevel::Sky => "沉浸环绕",
+            QualityLevel::Jymaster => "超清母带",
+        }
+    }
+
+    pub fn fallback_levels(&self) -> &'static [QualityLevel] {
+        match self {
+            QualityLevel::Jymaster | QualityLevel::Sky | QualityLevel::Jyeffect => &[
+                QualityLevel::Hires,
+                QualityLevel::Lossless,
+                QualityLevel::Exhigh,
+            ],
+            QualityLevel::Hires => &[QualityLevel::Lossless, QualityLevel::Exhigh],
+            _ => &[],
         }
     }
 }
@@ -162,7 +277,8 @@ pub struct PlayerSnapshot {
     pub status: PlaybackStatus,
     pub current_track: Option<Track>,
     pub current_index: Option<usize>,
-    pub queue: Vec<Track>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Vec<Track>>,
     pub preferred_quality: QualityLevel,
     pub actual_quality: Option<ActualQualityInfo>,
     pub play_mode: PlayMode,
@@ -256,4 +372,55 @@ pub struct CommentsPage {
     pub has_more: bool,
     pub hot_comments: Vec<SongComment>,
     pub comments: Vec<SongComment>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_quality_level_roundtrip_and_serde() {
+        let levels = [
+            QualityLevel::Standard,
+            QualityLevel::Higher,
+            QualityLevel::Exhigh,
+            QualityLevel::Lossless,
+            QualityLevel::Hires,
+            QualityLevel::Jyeffect,
+            QualityLevel::Sky,
+            QualityLevel::Jymaster,
+        ];
+        for level in levels {
+            let s = level.as_str();
+            assert_eq!(QualityLevel::from_api_str(s), level);
+            assert_eq!(QualityLevel::from_api_str(&s.to_uppercase()), level);
+            let json = serde_json::to_string(&level).unwrap();
+            assert_eq!(json, format!("\"{s}\""));
+            let parsed: QualityLevel = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, level);
+        }
+        assert_eq!(QualityLevel::from_api_str("unknown"), QualityLevel::Standard);
+    }
+
+    #[test]
+    fn test_quality_level_fallbacks() {
+        assert_eq!(
+            QualityLevel::Jymaster.fallback_levels(),
+            &[QualityLevel::Hires, QualityLevel::Lossless, QualityLevel::Exhigh]
+        );
+        assert_eq!(
+            QualityLevel::Sky.fallback_levels(),
+            &[QualityLevel::Hires, QualityLevel::Lossless, QualityLevel::Exhigh]
+        );
+        assert_eq!(
+            QualityLevel::Jyeffect.fallback_levels(),
+            &[QualityLevel::Hires, QualityLevel::Lossless, QualityLevel::Exhigh]
+        );
+        assert_eq!(
+            QualityLevel::Hires.fallback_levels(),
+            &[QualityLevel::Lossless, QualityLevel::Exhigh]
+        );
+        assert!(QualityLevel::Lossless.fallback_levels().is_empty());
+        assert!(QualityLevel::Standard.fallback_levels().is_empty());
+    }
 }

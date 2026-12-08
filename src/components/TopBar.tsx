@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { LogOut, RefreshCw, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, LogOut, RefreshCw, Search, X } from "lucide-react";
 import { useAuthStore } from "../stores/useAuthStore";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { useNetworkStore } from "../stores/useNetworkStore";
@@ -17,8 +17,18 @@ export function TopBar() {
   const loadDailyRecommend = useLibraryStore((s) => s.loadDailyRecommend);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
   const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
+  const selectedArtistId = useLibraryStore((s) => s.selectedArtistId);
+  const openArtist = useLibraryStore((s) => s.openArtist);
+  const selectedAlbumId = useLibraryStore((s) => s.selectedAlbumId);
+  const openAlbum = useLibraryStore((s) => s.openAlbum);
+  const navStack = useLibraryStore((s) => s.navStack);
+  const navIndex = useLibraryStore((s) => s.navIndex);
+  const goBack = useLibraryStore((s) => s.goBack);
+  const goForward = useLibraryStore((s) => s.goForward);
   const loadingPlaylists = useLibraryStore((s) => s.loadingPlaylists);
   const loadingDaily = useLibraryStore((s) => s.loadingDaily);
+  const loadingArtist = useLibraryStore((s) => s.loadingArtist);
+  const loadingAlbum = useLibraryStore((s) => s.loadingAlbum);
 
   const [input, setInput] = useState(searchKeyword);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -43,50 +53,78 @@ export function TopBar() {
     useNetworkStore.getState().bumpReconnectTick();
     if (activeView === "daily" || activeView === "discover") {
       await loadDailyRecommend(true);
-    }
-    if (activeView !== "daily") {
+    } else if (activeView === "artist" && selectedArtistId) {
+      await openArtist(selectedArtistId, false);
+    } else if (activeView === "album" && selectedAlbumId) {
+      await openAlbum(selectedAlbumId, false);
+    } else {
       await loadPlaylists(true);
       if (selectedPlaylistId && activeView === "playlist") {
-        await selectPlaylist(selectedPlaylistId, true);
+        await selectPlaylist(selectedPlaylistId, true, false);
       }
     }
   };
 
-  const isRefreshing = loadingPlaylists || loadingDaily;
+  const isRefreshing = loadingPlaylists || loadingDaily || loadingArtist || loadingAlbum;
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex < navStack.length - 1;
 
   return (
     <header className="flex h-16 shrink-0 items-center justify-between px-6">
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
-        <div className="relative flex w-80 items-center">
-          <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="搜索歌曲、歌手或专辑... (Ctrl+K)"
-            className="h-9 w-full rounded-full border border-[#E6E8EC] bg-white pl-10 pr-8 text-xs text-[#18181B] placeholder-zinc-400 shadow-[0_2px_10px_rgba(15,23,42,0.03)] outline-none transition focus:border-[#2563EB]/50 focus:ring-2 focus:ring-[#2563EB]/10"
-          />
-          {input && (
-            <button
-              type="button"
-              onClick={() => {
-                setInput("");
-                clearSearch();
-              }}
-              className="absolute right-2.5 rounded-full p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={() => void goBack()}
+            title="后退 (Alt+←)"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E8EC] bg-white text-zinc-600 shadow-[0_2px_10px_rgba(15,23,42,0.03)] transition hover:text-[#18181B] active:scale-95 disabled:opacity-35"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={() => void goForward()}
+            title="前进 (Alt+→)"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[#E6E8EC] bg-white text-zinc-600 shadow-[0_2px_10px_rgba(15,23,42,0.03)] transition hover:text-[#18181B] active:scale-95 disabled:opacity-35"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          type="submit"
-          className="h-9 rounded-full bg-[#2563EB] px-4 text-xs font-medium text-white shadow-xs transition hover:bg-[#1D4ED8] active:scale-[0.97]"
-        >
-          搜索
-        </button>
-      </form>
+
+        <form onSubmit={handleSubmit} className="flex items-center gap-2">
+          <div className="relative flex w-80 items-center">
+            <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="搜索歌曲、歌手、专辑或歌单..."
+              className="h-9 w-full rounded-full border border-[#E6E8EC] bg-white pl-10 pr-8 text-xs text-[#18181B] placeholder-zinc-400 shadow-[0_2px_10px_rgba(15,23,42,0.03)] outline-none transition focus:border-[#2563EB]/50 focus:ring-2 focus:ring-[#2563EB]/10"
+            />
+            {input && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInput("");
+                  clearSearch();
+                }}
+                className="absolute right-2.5 rounded-full p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <button
+            type="submit"
+            className="h-9 rounded-full bg-[#2563EB] px-4 text-xs font-medium text-white shadow-xs transition hover:bg-[#1D4ED8] active:scale-[0.97]"
+          >
+            搜索
+          </button>
+        </form>
+      </div>
 
       <div className="flex items-center gap-2.5">
         <button

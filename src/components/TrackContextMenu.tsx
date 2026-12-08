@@ -39,17 +39,12 @@ export function TrackContextMenu({ menu, onClose }: TrackContextMenuProps) {
         onClose();
       }
     };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
     const handleScroll = () => onClose();
 
     window.addEventListener("mousedown", handlePointer);
-    window.addEventListener("keydown", handleKey);
     window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.removeEventListener("mousedown", handlePointer);
-      window.removeEventListener("keydown", handleKey);
       window.removeEventListener("scroll", handleScroll, true);
     };
   }, [menu, onClose]);

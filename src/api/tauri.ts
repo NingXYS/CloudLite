@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AlbumDetail,
+  ArtistAlbumsPage,
+  ArtistDetail,
   AuthState,
   CommentsPage,
   DailyRecommendResult,
@@ -8,13 +11,16 @@ import type {
   LyricData,
   NoticePayload,
   PlayMode,
-  PlayerSnapshot,
+  PlayerStateEvent,
   PlaylistDetail,
   PlaylistSummary,
   ProgressPayload,
   QrCreateResult,
   QrPollResult,
   QualityLevel,
+  SearchAlbumsResult,
+  SearchArtistsResult,
+  SearchPlaylistsResult,
   SearchResult,
   SongComment,
   Track,
@@ -31,6 +37,8 @@ export const api = {
     invoke<PlaylistSummary[]>("library_get_playlists", { forceRefresh }),
   getPlaylistTracks: (playlistId: number, forceRefresh = false) =>
     invoke<PlaylistDetail>("library_get_playlist_tracks", { playlistId, forceRefresh }),
+  getPlaylistPreview: (playlistId: number, limit = 3) =>
+    invoke<Track[]>("library_get_playlist_preview", { playlistId, limit }),
   getDailyRecommend: (forceRefresh = false) =>
     invoke<DailyRecommendResult>("library_get_daily_recommend", { forceRefresh }),
   getSongLyric: (songId: number) =>
@@ -62,8 +70,24 @@ export const api = {
     invoke<boolean>("library_like_song_comment", { songId, commentId, like }),
   searchTracks: (keyword: string, limit = 50, offset = 0) =>
     invoke<SearchResult>("search_tracks", { keyword, limit, offset }),
+  searchArtists: (keyword: string, limit = 30, offset = 0) =>
+    invoke<SearchArtistsResult>("search_artists", { keyword, limit, offset }),
+  searchAlbums: (keyword: string, limit = 30, offset = 0) =>
+    invoke<SearchAlbumsResult>("search_albums", { keyword, limit, offset }),
+  searchPlaylists: (keyword: string, limit = 30, offset = 0) =>
+    invoke<SearchPlaylistsResult>("search_playlists", { keyword, limit, offset }),
+  getArtistDetail: (artistId: number) =>
+    invoke<ArtistDetail>("library_get_artist_detail", { artistId }),
+  getArtistAlbums: (artistId: number, limit = 30, offset = 0) =>
+    invoke<ArtistAlbumsPage>("library_get_artist_albums", { artistId, limit, offset }),
+  getAlbumDetail: (albumId: number) =>
+    invoke<AlbumDetail>("library_get_album_detail", { albumId }),
+  subscribePlaylist: (playlistId: number, subscribe: boolean) =>
+    invoke<boolean>("library_subscribe_playlist", { playlistId, subscribe }),
+  fetchCoverThumbDataUrl: (url: string) =>
+    invoke<string>("library_fetch_cover_thumb_data_url", { url }),
 
-  getPlayerState: () => invoke<PlayerSnapshot>("player_get_state"),
+  getPlayerState: () => invoke<PlayerStateEvent>("player_get_state"),
   playPlaylist: (tracks: Track[], startIndex: number) =>
     invoke<void>("player_play_playlist", { tracks, startIndex }),
   playTrack: (track: Track) => invoke<void>("player_play_track", { track }),
@@ -81,8 +105,8 @@ export const api = {
 };
 
 export const events = {
-  onPlayerStateChanged: (cb: (snap: PlayerSnapshot) => void): Promise<UnlistenFn> =>
-    listen<PlayerSnapshot>("player:state-changed", (e) => cb(e.payload)),
+  onPlayerStateChanged: (cb: (snap: PlayerStateEvent) => void): Promise<UnlistenFn> =>
+    listen<PlayerStateEvent>("player:state-changed", (e) => cb(e.payload)),
   onPlayerProgress: (cb: (prog: ProgressPayload) => void): Promise<UnlistenFn> =>
     listen<ProgressPayload>("player:progress", (e) => cb(e.payload)),
   onPlayerNotice: (cb: (notice: NoticePayload) => void): Promise<UnlistenFn> =>

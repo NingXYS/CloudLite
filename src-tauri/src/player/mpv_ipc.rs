@@ -45,14 +45,22 @@ impl MpvIpc {
         let ipc_arg = format!("--input-ipc-server={}", socket_path.display());
         let mut cmd = Command::new("mpv");
         cmd.args([
+            "--no-config",
+            "--load-scripts=no",
+            "--ytdl=no",
+            "--access-references=no",
             "--idle=yes",
             "--no-video",
             "--audio-display=no",
+            "--no-sub",
+            "--vd=-lavc:magicyuv",
+            "--demuxer-lavf-o=codec_whitelist=\"mp3,mp3float,mp2,mp2float,flac,aac,aac_fixed,aac_latm,opus,vorbis,alac,ape,wavpack,eac3,ac3,wmav2,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_s16be,pcm_s24be\",protocol_whitelist=\"http,https,httpproxy,tcp,tls,crypto\"",
+            "--stream-lavf-o=protocol_whitelist=\"http,https,httpproxy,tcp,tls,crypto\"",
             "--no-terminal",
             "--really-quiet",
             "--cache=yes",
-            "--demuxer-max-bytes=64MiB",
-            "--demuxer-max-back-bytes=16MiB",
+            "--demuxer-max-bytes=12MiB",
+            "--demuxer-max-back-bytes=4MiB",
             "--http-header-fields=Referer: https://music.163.com/",
             &ipc_arg,
         ])
@@ -151,6 +159,11 @@ impl MpvIpc {
     }
 
     pub fn load_url(&self, url: &str) -> Result<(), AppError> {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err(AppError::InvalidInput(
+                "仅允许播放 HTTP/HTTPS 音频流".to_string(),
+            ));
+        }
         self.send_command(json!(["loadfile", url, "replace"]))
     }
 

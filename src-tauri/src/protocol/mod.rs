@@ -9,8 +9,10 @@ use async_trait::async_trait;
 
 use crate::error::AppError;
 use crate::models::{
-    CommentsPage, DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, QrCreateResult,
-    QrPollResult, QualityLevel, SearchResult, SongComment, StreamInfo, UserProfile,
+    AlbumDetail, ArtistAlbumsPage, ArtistDetail, CommentsPage, DailyRecommendResult, LyricData,
+    PlaylistDetail, PlaylistSummary, QrCreateResult, QrPollResult, QualityLevel,
+    SearchAlbumsResult, SearchArtistsResult, SearchPlaylistsResult, SearchResult, SongComment,
+    StreamInfo, Track, UserProfile,
 };
 
 #[async_trait]
@@ -29,12 +31,44 @@ pub trait NcmProtocol: Send + Sync {
     async fn get_account(&self) -> Result<Option<UserProfile>, AppError>;
     async fn get_user_playlists(&self, uid: u64) -> Result<Vec<PlaylistSummary>, AppError>;
     async fn get_playlist_detail(&self, playlist_id: u64) -> Result<PlaylistDetail, AppError>;
+    async fn get_playlist_preview(
+        &self,
+        playlist_id: u64,
+        limit: usize,
+    ) -> Result<Vec<Track>, AppError>;
     async fn search_tracks(
         &self,
         keyword: &str,
         limit: u32,
         offset: u32,
     ) -> Result<SearchResult, AppError>;
+    async fn search_artists(
+        &self,
+        keyword: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SearchArtistsResult, AppError>;
+    async fn search_albums(
+        &self,
+        keyword: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SearchAlbumsResult, AppError>;
+    async fn search_playlists(
+        &self,
+        keyword: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SearchPlaylistsResult, AppError>;
+    async fn get_artist_detail(&self, artist_id: u64) -> Result<ArtistDetail, AppError>;
+    async fn get_artist_albums(
+        &self,
+        artist_id: u64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<ArtistAlbumsPage, AppError>;
+    async fn get_album_detail(&self, album_id: u64) -> Result<AlbumDetail, AppError>;
+    async fn subscribe_playlist(&self, playlist_id: u64, subscribe: bool) -> Result<(), AppError>;
     async fn get_song_url(
         &self,
         song_id: u64,

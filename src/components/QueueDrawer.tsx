@@ -78,7 +78,7 @@ export function QueueDrawer() {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto p-2 pb-24"
+        className="flex-1 overflow-y-auto p-2 pb-28 scroll-pb-28 scroll-pt-2"
       >
         {queue.length === 0 ? (
           <div className="py-12 text-center text-xs text-zinc-400">
@@ -95,7 +95,7 @@ export function QueueDrawer() {
                     key={`${track.id}-${idx}`}
                     style={{ height: QUEUE_ROW_HEIGHT }}
                     onDoubleClick={() => void api.playPlaylist(queue, idx)}
-                    className={`group flex items-center justify-between rounded-xl px-2.5 ${
+                    className={`group flex select-none items-center justify-between rounded-xl px-2.5 ${
                       active ? "bg-blue-500/10" : "hover:bg-black/[0.04]"
                     }`}
                   >

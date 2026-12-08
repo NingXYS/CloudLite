@@ -6,6 +6,7 @@ import { usePlayerStore } from "../stores/usePlayerStore";
 import { CoverImage } from "./CoverImage";
 import { EqualizerBars } from "./EqualizerBars";
 import { TrackContextMenu, type TrackContextMenuState } from "./TrackContextMenu";
+import { TrackMetaLinks } from "./TrackMetaLinks";
 
 function formatDuration(ms: number): string {
   const totalSecs = Math.floor(ms / 1000);
@@ -37,7 +38,7 @@ export function DailyRecommendView() {
   const weekday = weekdays[now.getDay()];
 
   return (
-    <main className="flex-1 overflow-y-auto px-6 pb-28 pt-2">
+    <main className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3">
       <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
         <div className="mb-6 flex items-center justify-between">
           <div className="flex items-center gap-4">
@@ -119,7 +120,7 @@ export function DailyRecommendView() {
                       onPlay: () => void api.playPlaylist(tracks, idx),
                     });
                   }}
-                  className={`group flex h-14 items-center justify-between rounded-xl px-3 transition-colors ${
+                  className={`group flex h-14 select-none items-center justify-between rounded-xl px-3 transition-colors ${
                     isCurrent ? "bg-blue-50/80" : "hover:bg-[#F3F4F6]/80"
                   } ${!track.available ? "opacity-45" : ""}`}
                 >
@@ -149,9 +150,7 @@ export function DailyRecommendView() {
                           </span>
                         )}
                       </div>
-                      <div className="truncate text-xs text-[#6B7280]">
-                        {track.artists.join(" / ")} · {track.album}
-                      </div>
+                      <TrackMetaLinks track={track} />
                     </div>
                   </div>
 
@@ -162,7 +161,7 @@ export function DailyRecommendView() {
                       className={`rounded-lg p-1.5 transition active:scale-90 ${
                         isLiked
                           ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-                          : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100"
+                          : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
                       }`}
                     >
                       <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />

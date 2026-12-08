@@ -10,20 +10,24 @@ function withParam(url: string, size: number): string {
   return `${url}${sep}param=${size}y${size}`;
 }
 
+function normalizeCoverUrl(url: string): string {
+  if (url.startsWith("http://") && url.includes("music.126.net")) {
+    return `https://${url.slice(7)}`;
+  }
+  return url;
+}
+
 export function coverThumb(url: string, size: number, retryKey = 0): string {
   if (!url) return "";
-  if (retryKey <= 0) {
-    return withParam(url, size);
-  }
-  if (retryKey === 1) {
-    return withParam(url, size + 1);
+  const normalized = normalizeCoverUrl(url);
+  if (retryKey <= 1) {
+    return withParam(normalized, size);
   }
   if (retryKey === 2) {
-    const flipped = url.includes("music.126.net") ? flipProtocol(url) : url;
-    return withParam(flipped, size + 2);
+    const flipped = normalized.includes("music.126.net")
+      ? flipProtocol(normalized)
+      : normalized;
+    return withParam(flipped, size);
   }
-  if (retryKey === 3) {
-    return url;
-  }
-  return withParam(url, size + (retryKey % 5) + 1);
+  return normalized;
 }

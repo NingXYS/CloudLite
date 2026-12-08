@@ -20,11 +20,14 @@ use crate::commands::auth::{
 };
 use crate::commands::library::{
     library_create_playlist, library_delete_playlist, library_delete_song_comment,
-    library_get_daily_recommend, library_get_liked_ids, library_get_playlist_tracks,
-    library_get_playlists, library_get_song_comments, library_get_song_lyric,
+    library_fetch_cover_thumb_data_url, library_get_album_detail, library_get_artist_albums,
+    library_get_artist_detail,
+    library_get_daily_recommend, library_get_liked_ids, library_get_playlist_preview,
+    library_get_playlist_tracks, library_get_playlists, library_get_song_comments, library_get_song_lyric,
     library_like_song_comment, library_playlist_add_tracks, library_playlist_remove_tracks,
     library_playlist_reorder_tracks, library_post_song_comment, library_rename_playlist,
-    library_reply_song_comment, library_toggle_like, search_tracks,
+    library_reply_song_comment, library_subscribe_playlist, library_toggle_like, search_albums,
+    search_artists, search_playlists, search_tracks,
 };
 use crate::commands::player::{
     player_clear_queue, player_enqueue_next, player_enqueue_tail, player_get_state, player_next,
@@ -114,11 +117,7 @@ pub fn run() {
                                             tauri::async_runtime::spawn(async move {
                                                 if let Ok(lyric) = proto.get_song_lyric(song_id).await {
                                                     save_lyric_cache(&lyric);
-                                                    let cur_id = p_ctrl
-                                                        .get_state()
-                                                        .await
-                                                        .current_track
-                                                        .map(|t| t.id);
+                                                    let cur_id = p_ctrl.current_track_id().await;
                                                     if cur_id == Some(song_id) {
                                                         if let Ok(guard) = tray_ref.lock() {
                                                             if let Some(ctrl) = guard.as_ref() {
@@ -179,6 +178,7 @@ pub fn run() {
             auth_logout,
             library_get_playlists,
             library_get_playlist_tracks,
+            library_get_playlist_preview,
             library_get_daily_recommend,
             library_get_song_lyric,
             library_get_liked_ids,
@@ -194,6 +194,14 @@ pub fn run() {
             library_reply_song_comment,
             library_delete_song_comment,
             library_like_song_comment,
+            library_fetch_cover_thumb_data_url,
+            library_get_album_detail,
+            library_get_artist_albums,
+            library_get_artist_detail,
+            library_subscribe_playlist,
+            search_albums,
+            search_artists,
+            search_playlists,
             search_tracks,
             player_get_state,
             player_play_playlist,

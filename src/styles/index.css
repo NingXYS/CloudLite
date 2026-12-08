@@ -30,6 +30,10 @@
     background-color: var(--cl-canvas);
     color: var(--cl-ink);
   }
+
+  :where(button, a, [tabindex], input, select, textarea):focus {
+    outline: none;
+  }
 }
 
 .font-mono-num {
@@ -111,6 +115,21 @@
 .animate-vinyl {
   animation: vinyl-spin 26s linear infinite;
   will-change: transform;
+}
+
+@keyframes cover-swap-in {
+  from {
+    opacity: 0.45;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-cover-swap {
+  animation: cover-swap-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-eq-1 {

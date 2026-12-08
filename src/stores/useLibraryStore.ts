@@ -1,19 +1,42 @@
 import { create } from "zustand";
 import { api } from "../api/tauri";
 import type {
+  AlbumDetail,
+  AlbumSummary,
+  ArtistDetail,
+  ArtistSummary,
   DailyRecommendResult,
   PlaylistDetail,
   PlaylistSummary,
+  SearchPlaylistItem,
+  SearchTab,
   Track,
 } from "../types";
 import { formatError } from "../utils/error";
+import { prefetchCovers } from "../utils/imageCache";
 import { usePlayerStore } from "./usePlayerStore";
 
-export type ActiveView = "discover" | "daily" | "search" | "playlist";
+export type ActiveView = "discover" | "daily" | "search" | "playlist" | "artist" | "album";
+
+export interface NavEntry {
+  view: ActiveView;
+  id?: number;
+}
 
 const HISTORY_KEY = "cloudlite_search_history";
 const SEARCH_PAGE_SIZE = 50;
+const GRID_PAGE_SIZE = 30;
+const NAV_STACK_LIMIT = 50;
 let playlistRequestSeq = 0;
+let searchRequestSeq = 0;
+let artistRequestSeq = 0;
+let artistAlbumsRequestSeq = 0;
+let albumRequestSeq = 0;
+const warmedPlaylistCoverIds = new Set<number>();
+
+function sameNavEntry(a: NavEntry, b: NavEntry): boolean {
+  return a.view === b.view && a.id === b.id;
+}
 
 function readSearchHistory(): string[] {
   try {
@@ -36,6 +59,9 @@ function writeSearchHistory(list: string[]) {
 
 interface LibraryStore {
   activeView: ActiveView;
+  navStack: NavEntry[];
+  navIndex: number;
+
   playlists: PlaylistSummary[];
   selectedPlaylistId: number | null;
   currentDetail: PlaylistDetail | null;
@@ -46,13 +72,45 @@ interface LibraryStore {
   loadingDaily: boolean;
 
   searchKeyword: string;
+  searchTab: SearchTab;
   searchResults: Track[];
   searchTotal: number;
   searchHasMore: boolean;
+  searchSongsLoaded: boolean;
+
+  searchArtists: ArtistSummary[];
+  searchArtistsTotal: number;
+  searchArtistsHasMore: boolean;
+  searchArtistsLoaded: boolean;
+
+  searchAlbums: AlbumSummary[];
+  searchAlbumsTotal: number;
+  searchAlbumsHasMore: boolean;
+  searchAlbumsLoaded: boolean;
+
+  searchPlaylists: SearchPlaylistItem[];
+  searchPlaylistsTotal: number;
+  searchPlaylistsHasMore: boolean;
+  searchPlaylistsLoaded: boolean;
+
   loadingSearch: boolean;
   loadingMoreSearch: boolean;
   searchHistory: string[];
   searchInputFocusTick: number;
+
+  selectedArtistId: number | null;
+  currentArtistDetail: ArtistDetail | null;
+  artistAlbums: AlbumSummary[];
+  artistAlbumsHasMore: boolean;
+  loadingArtist: boolean;
+  loadingArtistAlbums: boolean;
+
+  selectedAlbumId: number | null;
+  currentAlbumDetail: AlbumDetail | null;
+  loadingAlbum: boolean;
+
+  playlistPreviews: Record<number, Track[]>;
+  loadingPreviewIds: Record<number, boolean>;
 
   likedIds: Set<number>;
   error: string | null;
@@ -61,14 +119,24 @@ interface LibraryStore {
   commentDrawerTrack: Track | null;
 
   loadPlaylists: (forceRefresh?: boolean) => Promise<void>;
-  selectPlaylist: (id: number, forceRefresh?: boolean) => Promise<void>;
+  selectPlaylist: (id: number, forceRefresh?: boolean, pushHistory?: boolean) => Promise<void>;
+  subscribePlaylist: (playlistId: number, subscribe: boolean) => Promise<void>;
+  openArtist: (artistId: number, pushHistory?: boolean) => Promise<void>;
+  loadArtistAlbums: (artistId: number, append?: boolean) => Promise<void>;
+  openAlbum: (albumId: number, pushHistory?: boolean) => Promise<void>;
+  fetchPlaylistPreview: (playlistId: number) => Promise<void>;
+  prefetchPlaylistPreviews: (playlistIds: number[]) => Promise<void>;
+  warmPlaylistCovers: (playlistId: number) => void;
+  goBack: () => Promise<void>;
+  goForward: () => Promise<void>;
   recoverAfterReconnect: () => Promise<void>;
-  openDiscoverView: () => void;
-  openDailyView: () => Promise<void>;
+  openDiscoverView: (pushHistory?: boolean) => void;
+  openDailyView: (pushHistory?: boolean) => Promise<void>;
   loadDailyRecommend: (forceRefresh?: boolean) => Promise<void>;
-  openSearchView: (focusInput?: boolean) => void;
+  openSearchView: (focusInput?: boolean, pushHistory?: boolean) => void;
   triggerSearchFocus: () => void;
-  search: (keyword: string) => Promise<void>;
+  setSearchTab: (tab: SearchTab) => Promise<void>;
+  search: (keyword: string, tab?: SearchTab) => Promise<void>;
   loadMoreSearch: () => Promise<void>;
   clearSearch: () => void;
   removeSearchHistory: (kw: string) => void;
@@ -94,6 +162,9 @@ interface LibraryStore {
 
 export const useLibraryStore = create<LibraryStore>((set, get) => ({
   activeView: "discover",
+  navStack: [{ view: "discover" }],
+  navIndex: 0,
+
   playlists: [],
   selectedPlaylistId: null,
   currentDetail: null,
@@ -104,13 +175,45 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   loadingDaily: false,
 
   searchKeyword: "",
+  searchTab: "song",
   searchResults: [],
   searchTotal: 0,
   searchHasMore: false,
+  searchSongsLoaded: false,
+
+  searchArtists: [],
+  searchArtistsTotal: 0,
+  searchArtistsHasMore: false,
+  searchArtistsLoaded: false,
+
+  searchAlbums: [],
+  searchAlbumsTotal: 0,
+  searchAlbumsHasMore: false,
+  searchAlbumsLoaded: false,
+
+  searchPlaylists: [],
+  searchPlaylistsTotal: 0,
+  searchPlaylistsHasMore: false,
+  searchPlaylistsLoaded: false,
+
   loadingSearch: false,
   loadingMoreSearch: false,
   searchHistory: readSearchHistory(),
   searchInputFocusTick: 0,
+
+  selectedArtistId: null,
+  currentArtistDetail: null,
+  artistAlbums: [],
+  artistAlbumsHasMore: false,
+  loadingArtist: false,
+  loadingArtistAlbums: false,
+
+  selectedAlbumId: null,
+  currentAlbumDetail: null,
+  loadingAlbum: false,
+
+  playlistPreviews: {},
+  loadingPreviewIds: {},
 
   likedIds: new Set<number>(),
   error: null,
@@ -132,18 +235,33 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     }
   },
 
-  selectPlaylist: async (id: number, forceRefresh = false) => {
+  selectPlaylist: async (id: number, forceRefresh = false, pushHistory = true) => {
     const seq = ++playlistRequestSeq;
-    set({
-      activeView: "playlist",
-      selectedPlaylistId: id,
-      loadingTracks: true,
-      error: null,
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "playlist", id }) : null;
+      return {
+        activeView: "playlist",
+        selectedPlaylistId: id,
+        loadingTracks: true,
+        error: null,
+        ...(nextNav ?? {}),
+      };
     });
     try {
       const detail = await api.getPlaylistTracks(id, forceRefresh);
       if (seq !== playlistRequestSeq) return;
-      set({ currentDetail: detail, loadingTracks: false });
+      prefetchCovers(
+        detail.tracks.slice(0, 12).map((t) => t.cover_url),
+        80
+      );
+      set((s) => ({
+        currentDetail: detail,
+        loadingTracks: false,
+        playlistPreviews: {
+          ...s.playlistPreviews,
+          [id]: detail.tracks.slice(0, 10),
+        },
+      }));
     } catch (e) {
       if (seq !== playlistRequestSeq) return;
       set((s) => ({
@@ -152,6 +270,188 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         currentDetail: s.currentDetail?.summary.id === id ? s.currentDetail : null,
       }));
     }
+  },
+
+  subscribePlaylist: async (playlistId: number, subscribe: boolean) => {
+    await api.subscribePlaylist(playlistId, subscribe);
+    set((s) => ({
+      currentDetail:
+        s.currentDetail && s.currentDetail.summary.id === playlistId
+          ? {
+              ...s.currentDetail,
+              summary: { ...s.currentDetail.summary, subscribed: subscribe },
+            }
+          : s.currentDetail,
+    }));
+    await get().loadPlaylists(true);
+    usePlayerStore
+      .getState()
+      .pushNotice("playlist_subscribe", subscribe ? "已收藏歌单" : "已取消收藏歌单");
+  },
+
+  openArtist: async (artistId: number, pushHistory = true) => {
+    if (!artistId || artistId <= 0) return;
+    const seq = ++artistRequestSeq;
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "artist", id: artistId }) : null;
+      const sameArtist = s.currentArtistDetail?.artist.id === artistId;
+      return {
+        activeView: "artist",
+        selectedArtistId: artistId,
+        loadingArtist: true,
+        error: null,
+        currentArtistDetail: sameArtist ? s.currentArtistDetail : null,
+        artistAlbums: sameArtist ? s.artistAlbums : [],
+        artistAlbumsHasMore: sameArtist ? s.artistAlbumsHasMore : false,
+        ...(nextNav ?? {}),
+      };
+    });
+    try {
+      const detail = await api.getArtistDetail(artistId);
+      if (seq !== artistRequestSeq) return;
+      prefetchCovers(
+        detail.hot_tracks.slice(0, 12).map((t) => t.cover_url),
+        80
+      );
+      set({ currentArtistDetail: detail, loadingArtist: false });
+    } catch (e) {
+      if (seq !== artistRequestSeq) return;
+      set({ loadingArtist: false, error: formatError(e) });
+    }
+  },
+
+  loadArtistAlbums: async (artistId: number, append = false) => {
+    const { loadingArtistAlbums, artistAlbums, artistAlbumsHasMore } = get();
+    if (loadingArtistAlbums) return;
+    if (append && !artistAlbumsHasMore) return;
+    const seq = ++artistAlbumsRequestSeq;
+    const offset = append ? artistAlbums.length : 0;
+    set({ loadingArtistAlbums: true });
+    try {
+      const page = await api.getArtistAlbums(artistId, GRID_PAGE_SIZE, offset);
+      if (seq !== artistAlbumsRequestSeq || get().selectedArtistId !== artistId) return;
+      set({
+        artistAlbums: append ? [...artistAlbums, ...page.albums] : page.albums,
+        artistAlbumsHasMore: page.has_more,
+        loadingArtistAlbums: false,
+      });
+    } catch (e) {
+      if (seq !== artistAlbumsRequestSeq) return;
+      set({ loadingArtistAlbums: false });
+      usePlayerStore.getState().pushNotice("artist_albums_err", `加载专辑失败：${formatError(e)}`);
+    }
+  },
+
+  openAlbum: async (albumId: number, pushHistory = true) => {
+    if (!albumId || albumId <= 0) return;
+    const seq = ++albumRequestSeq;
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "album", id: albumId }) : null;
+      const sameAlbum = s.currentAlbumDetail?.album.id === albumId;
+      return {
+        activeView: "album",
+        selectedAlbumId: albumId,
+        loadingAlbum: true,
+        error: null,
+        currentAlbumDetail: sameAlbum ? s.currentAlbumDetail : null,
+        ...(nextNav ?? {}),
+      };
+    });
+    try {
+      const detail = await api.getAlbumDetail(albumId);
+      if (seq !== albumRequestSeq) return;
+      prefetchCovers(
+        detail.tracks.slice(0, 12).map((t) => t.cover_url),
+        80
+      );
+      set({ currentAlbumDetail: detail, loadingAlbum: false });
+    } catch (e) {
+      if (seq !== albumRequestSeq) return;
+      set({ loadingAlbum: false, error: formatError(e) });
+    }
+  },
+
+  fetchPlaylistPreview: async (playlistId: number) => {
+    const { playlistPreviews, loadingPreviewIds } = get();
+    if (playlistPreviews[playlistId] !== undefined || loadingPreviewIds[playlistId]) {
+      return;
+    }
+    set((s) => ({
+      loadingPreviewIds: { ...s.loadingPreviewIds, [playlistId]: true },
+    }));
+    try {
+      const tracks = await api.getPlaylistPreview(playlistId, 10);
+      set((s) => ({
+        playlistPreviews: { ...s.playlistPreviews, [playlistId]: tracks },
+      }));
+    } catch {
+      // ignore non-fatal preview fetch failure
+    } finally {
+      set((s) => {
+        const next = { ...s.loadingPreviewIds };
+        delete next[playlistId];
+        return { loadingPreviewIds: next };
+      });
+    }
+  },
+
+  prefetchPlaylistPreviews: async (playlistIds: number[]) => {
+    const unique = Array.from(new Set(playlistIds)).filter((id) => {
+      const { playlistPreviews, loadingPreviewIds } = get();
+      return playlistPreviews[id] === undefined && !loadingPreviewIds[id];
+    });
+    if (unique.length === 0) return;
+
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < unique.length) {
+        const idx = cursor++;
+        await get().fetchPlaylistPreview(unique[idx]);
+      }
+    };
+    await Promise.all([worker(), worker()]);
+  },
+
+  warmPlaylistCovers: (playlistId: number) => {
+    if (warmedPlaylistCoverIds.has(playlistId)) return;
+    warmedPlaylistCoverIds.add(playlistId);
+    const existing = get().playlistPreviews[playlistId];
+    if (existing && existing.length > 0) {
+      prefetchCovers(
+        existing.slice(0, 10).map((t) => t.cover_url),
+        80
+      );
+      return;
+    }
+    void get()
+      .fetchPlaylistPreview(playlistId)
+      .then(() => {
+        const loaded = get().playlistPreviews[playlistId];
+        if (loaded && loaded.length > 0) {
+          prefetchCovers(
+            loaded.slice(0, 10).map((t) => t.cover_url),
+            80
+          );
+        }
+      });
+  },
+
+  goBack: async () => {
+    const { navStack, navIndex } = get();
+    if (navIndex <= 0) return;
+    const targetIdx = navIndex - 1;
+    const entry = navStack[targetIdx];
+    set({ navIndex: targetIdx });
+    await navigateToEntry(entry, get);
+  },
+
+  goForward: async () => {
+    const { navStack, navIndex } = get();
+    if (navIndex >= navStack.length - 1) return;
+    const targetIdx = navIndex + 1;
+    const entry = navStack[targetIdx];
+    set({ navIndex: targetIdx });
+    await navigateToEntry(entry, get);
   },
 
   recoverAfterReconnect: async () => {
@@ -169,12 +469,18 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     }
   },
 
-  openDiscoverView: () => {
-    set({ activeView: "discover", error: null });
+  openDiscoverView: (pushHistory = true) => {
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "discover" }) : null;
+      return { activeView: "discover", error: null, ...(nextNav ?? {}) };
+    });
   },
 
-  openDailyView: async () => {
-    set({ activeView: "daily", error: null });
+  openDailyView: async (pushHistory = true) => {
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "daily" }) : null;
+      return { activeView: "daily", error: null, ...(nextNav ?? {}) };
+    });
     if (!get().dailyRecommend) {
       await get().loadDailyRecommend(false);
     }
@@ -184,34 +490,78 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     set({ loadingDaily: true, error: null });
     try {
       const res = await api.getDailyRecommend(forceRefresh);
+      prefetchCovers(
+        res.tracks.slice(0, 12).map((t) => t.track.cover_url),
+        80
+      );
       set({ dailyRecommend: res, loadingDaily: false });
     } catch (e) {
       set({ loadingDaily: false, error: formatError(e) });
     }
   },
 
-  openSearchView: (focusInput = true) => {
-    set((s) => ({
-      activeView: "search",
-      searchInputFocusTick: focusInput ? s.searchInputFocusTick + 1 : s.searchInputFocusTick,
-    }));
+  openSearchView: (focusInput = true, pushHistory = true) => {
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "search" }) : null;
+      return {
+        activeView: "search",
+        searchInputFocusTick: focusInput ? s.searchInputFocusTick + 1 : s.searchInputFocusTick,
+        ...(nextNav ?? {}),
+      };
+    });
   },
 
   triggerSearchFocus: () => {
-    set((s) => ({
-      activeView: "search",
-      searchInputFocusTick: s.searchInputFocusTick + 1,
-    }));
+    set((s) => {
+      const nextNav = pushNavState(s.navStack, s.navIndex, { view: "search" });
+      return {
+        activeView: "search",
+        searchInputFocusTick: s.searchInputFocusTick + 1,
+        ...nextNav,
+      };
+    });
   },
 
-  search: async (keyword: string) => {
+  setSearchTab: async (tab: SearchTab) => {
+    set({ searchTab: tab, error: null });
+    const s = get();
+    if (!s.searchKeyword) return;
+    const loaded =
+      tab === "song"
+        ? s.searchSongsLoaded
+        : tab === "artist"
+        ? s.searchArtistsLoaded
+        : tab === "album"
+        ? s.searchAlbumsLoaded
+        : s.searchPlaylistsLoaded;
+    if (!loaded) {
+      await fetchSearchTab(s.searchKeyword, tab, false, set, get);
+    }
+  },
+
+  search: async (keyword: string, tab?: SearchTab) => {
     const trimmed = keyword.trim();
+    const activeTab = tab ?? get().searchTab;
     if (!trimmed) {
       set({
         searchKeyword: "",
+        searchTab: activeTab,
         searchResults: [],
         searchTotal: 0,
         searchHasMore: false,
+        searchSongsLoaded: false,
+        searchArtists: [],
+        searchArtistsTotal: 0,
+        searchArtistsHasMore: false,
+        searchArtistsLoaded: false,
+        searchAlbums: [],
+        searchAlbumsTotal: 0,
+        searchAlbumsHasMore: false,
+        searchAlbumsLoaded: false,
+        searchPlaylists: [],
+        searchPlaylistsTotal: 0,
+        searchPlaylistsHasMore: false,
+        searchPlaylistsLoaded: false,
       });
       return;
     }
@@ -222,49 +572,55 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     ].slice(0, 12);
     writeSearchHistory(nextHistory);
 
-    set({
-      activeView: "search",
-      searchKeyword: trimmed,
-      searchHistory: nextHistory,
-      loadingSearch: true,
-      error: null,
+    const keywordChanged = trimmed !== get().searchKeyword;
+    set((s) => {
+      const nextNav = pushNavState(s.navStack, s.navIndex, { view: "search" });
+      return {
+        activeView: "search",
+        searchKeyword: trimmed,
+        searchTab: activeTab,
+        searchHistory: nextHistory,
+        error: null,
+        ...nextNav,
+        ...(keywordChanged
+          ? {
+              searchResults: [],
+              searchTotal: 0,
+              searchHasMore: false,
+              searchSongsLoaded: false,
+              searchArtists: [],
+              searchArtistsTotal: 0,
+              searchArtistsHasMore: false,
+              searchArtistsLoaded: false,
+              searchAlbums: [],
+              searchAlbumsTotal: 0,
+              searchAlbumsHasMore: false,
+              searchAlbumsLoaded: false,
+              searchPlaylists: [],
+              searchPlaylistsTotal: 0,
+              searchPlaylistsHasMore: false,
+              searchPlaylistsLoaded: false,
+            }
+          : {}),
+      };
     });
 
-    try {
-      const res = await api.searchTracks(trimmed, SEARCH_PAGE_SIZE, 0);
-      set({
-        searchResults: res.tracks,
-        searchTotal: res.total,
-        searchHasMore: res.tracks.length < res.total && res.tracks.length > 0,
-        loadingSearch: false,
-      });
-    } catch (e) {
-      set({ loadingSearch: false, error: formatError(e) });
-    }
+    await fetchSearchTab(trimmed, activeTab, false, set, get);
   },
 
   loadMoreSearch: async () => {
-    const { searchKeyword, searchResults, searchTotal, loadingMoreSearch, searchHasMore } =
-      get();
-    if (!searchKeyword || loadingMoreSearch || !searchHasMore) return;
-
-    set({ loadingMoreSearch: true });
-    try {
-      const res = await api.searchTracks(
-        searchKeyword,
-        SEARCH_PAGE_SIZE,
-        searchResults.length
-      );
-      const merged = [...searchResults, ...res.tracks];
-      set({
-        searchResults: merged,
-        searchTotal: res.total || searchTotal,
-        searchHasMore: res.tracks.length > 0 && merged.length < (res.total || searchTotal),
-        loadingMoreSearch: false,
-      });
-    } catch (e) {
-      set({ loadingMoreSearch: false, error: formatError(e) });
-    }
+    const s = get();
+    if (!s.searchKeyword || s.loadingMoreSearch) return;
+    const hasMore =
+      s.searchTab === "song"
+        ? s.searchHasMore
+        : s.searchTab === "artist"
+        ? s.searchArtistsHasMore
+        : s.searchTab === "album"
+        ? s.searchAlbumsHasMore
+        : s.searchPlaylistsHasMore;
+    if (!hasMore) return;
+    await fetchSearchTab(s.searchKeyword, s.searchTab, true, set, get);
   },
 
   clearSearch: () =>
@@ -273,6 +629,19 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       searchResults: [],
       searchTotal: 0,
       searchHasMore: false,
+      searchSongsLoaded: false,
+      searchArtists: [],
+      searchArtistsTotal: 0,
+      searchArtistsHasMore: false,
+      searchArtistsLoaded: false,
+      searchAlbums: [],
+      searchAlbumsTotal: 0,
+      searchAlbumsHasMore: false,
+      searchAlbumsLoaded: false,
+      searchPlaylists: [],
+      searchPlaylistsTotal: 0,
+      searchPlaylistsHasMore: false,
+      searchPlaylistsLoaded: false,
     }),
 
   removeSearchHistory: (kw: string) => {
@@ -310,6 +679,14 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
     try {
       await api.toggleLike(songId, nextLiked);
+      const likedPl = get().playlists.find((p) => p.is_liked);
+      if (likedPl && get().playlistPreviews[likedPl.id] !== undefined) {
+        set((s) => {
+          const nextPreviews = { ...s.playlistPreviews };
+          delete nextPreviews[likedPl.id];
+          return { playlistPreviews: nextPreviews };
+        });
+      }
       usePlayerStore
         .getState()
         .pushNotice(
@@ -347,11 +724,16 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     await api.addTracksToPlaylist(playlistId, ids);
 
     const target = get().playlists.find((p) => p.id === playlistId);
-    set((s) => ({
-      playlists: s.playlists.map((p) =>
-        p.id === playlistId ? { ...p, track_count: p.track_count + ids.length } : p
-      ),
-    }));
+    set((s) => {
+      const nextPreviews = { ...s.playlistPreviews };
+      delete nextPreviews[playlistId];
+      return {
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId ? { ...p, track_count: p.track_count + ids.length } : p
+        ),
+        playlistPreviews: nextPreviews,
+      };
+    });
     if (get().selectedPlaylistId === playlistId) {
       await get().selectPlaylist(playlistId, true);
     }
@@ -389,6 +771,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       return {
         likedIds: nextLiked,
         currentDetail: nextDetail,
+        playlistPreviews:
+          nextDetail && s.playlistPreviews[playlistId] !== undefined
+            ? { ...s.playlistPreviews, [playlistId]: nextDetail.tracks.slice(0, 3) }
+            : s.playlistPreviews,
         playlists: s.playlists.map((p) =>
           p.id === playlistId
             ? { ...p, track_count: Math.max(0, p.track_count - trackIds.length) }
@@ -409,6 +795,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         s.currentDetail && s.currentDetail.summary.id === playlistId
           ? { ...s.currentDetail, tracks: orderedTracks }
           : s.currentDetail,
+      playlistPreviews:
+        s.playlistPreviews[playlistId] !== undefined
+          ? { ...s.playlistPreviews, [playlistId]: orderedTracks.slice(0, 3) }
+          : s.playlistPreviews,
     }));
     usePlayerStore.getState().pushNotice("playlist_reorder", "歌单排序已保存");
   },
@@ -461,20 +851,168 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       .pushNotice("playlist_delete", `已删除歌单「${target?.name ?? ""}」`);
   },
 
-  reset: () =>
+  reset: () => {
+    warmedPlaylistCoverIds.clear();
     set({
       activeView: "discover",
+      navStack: [{ view: "discover" }],
+      navIndex: 0,
       playlists: [],
       selectedPlaylistId: null,
       currentDetail: null,
       dailyRecommend: null,
       searchKeyword: "",
+      searchTab: "song",
       searchResults: [],
       searchTotal: 0,
       searchHasMore: false,
+      searchSongsLoaded: false,
+      searchArtists: [],
+      searchArtistsTotal: 0,
+      searchArtistsHasMore: false,
+      searchArtistsLoaded: false,
+      searchAlbums: [],
+      searchAlbumsTotal: 0,
+      searchAlbumsHasMore: false,
+      searchAlbumsLoaded: false,
+      searchPlaylists: [],
+      searchPlaylistsTotal: 0,
+      searchPlaylistsHasMore: false,
+      searchPlaylistsLoaded: false,
+      selectedArtistId: null,
+      currentArtistDetail: null,
+      artistAlbums: [],
+      artistAlbumsHasMore: false,
+      selectedAlbumId: null,
+      currentAlbumDetail: null,
+      playlistPreviews: {},
+      loadingPreviewIds: {},
       likedIds: new Set<number>(),
       collectModalTracks: null,
       commentDrawerTrack: null,
       error: null,
-    }),
+    });
+  },
 }));
+
+function pushNavState(
+  stack: NavEntry[],
+  index: number,
+  entry: NavEntry
+): { navStack: NavEntry[]; navIndex: number } {
+  const current = stack[index];
+  if (current && sameNavEntry(current, entry)) {
+    return { navStack: stack, navIndex: index };
+  }
+  const sliced = stack.slice(0, index + 1);
+  sliced.push(entry);
+  if (sliced.length > NAV_STACK_LIMIT) {
+    sliced.shift();
+  }
+  return { navStack: sliced, navIndex: sliced.length - 1 };
+}
+
+async function navigateToEntry(entry: NavEntry, get: () => LibraryStore) {
+  switch (entry.view) {
+    case "discover":
+      get().openDiscoverView(false);
+      break;
+    case "daily":
+      await get().openDailyView(false);
+      break;
+    case "search":
+      get().openSearchView(false, false);
+      break;
+    case "playlist":
+      if (entry.id) await get().selectPlaylist(entry.id, false, false);
+      break;
+    case "artist":
+      if (entry.id) await get().openArtist(entry.id, false);
+      break;
+    case "album":
+      if (entry.id) await get().openAlbum(entry.id, false);
+      break;
+  }
+}
+
+async function fetchSearchTab(
+  keyword: string,
+  tab: SearchTab,
+  append: boolean,
+  set: (partial: Partial<LibraryStore> | ((s: LibraryStore) => Partial<LibraryStore>)) => void,
+  get: () => LibraryStore
+) {
+  const seq = ++searchRequestSeq;
+  if (append) {
+    set({ loadingMoreSearch: true });
+  } else {
+    set({ loadingSearch: true, error: null });
+  }
+
+  try {
+    if (tab === "song") {
+      const offset = append ? get().searchResults.length : 0;
+      const res = await api.searchTracks(keyword, SEARCH_PAGE_SIZE, offset);
+      if (seq !== searchRequestSeq) return;
+      const merged = append ? [...get().searchResults, ...res.tracks] : res.tracks;
+      const total = res.total || (append ? get().searchTotal : 0);
+      set({
+        searchResults: merged,
+        searchTotal: total,
+        searchHasMore: res.tracks.length > 0 && merged.length < total,
+        searchSongsLoaded: true,
+        loadingSearch: false,
+        loadingMoreSearch: false,
+      });
+    } else if (tab === "artist") {
+      const offset = append ? get().searchArtists.length : 0;
+      const res = await api.searchArtists(keyword, GRID_PAGE_SIZE, offset);
+      if (seq !== searchRequestSeq) return;
+      const merged = append ? [...get().searchArtists, ...res.artists] : res.artists;
+      const total = res.total || (append ? get().searchArtistsTotal : 0);
+      set({
+        searchArtists: merged,
+        searchArtistsTotal: total,
+        searchArtistsHasMore: res.artists.length > 0 && merged.length < total,
+        searchArtistsLoaded: true,
+        loadingSearch: false,
+        loadingMoreSearch: false,
+      });
+    } else if (tab === "album") {
+      const offset = append ? get().searchAlbums.length : 0;
+      const res = await api.searchAlbums(keyword, GRID_PAGE_SIZE, offset);
+      if (seq !== searchRequestSeq) return;
+      const merged = append ? [...get().searchAlbums, ...res.albums] : res.albums;
+      const total = res.total || (append ? get().searchAlbumsTotal : 0);
+      set({
+        searchAlbums: merged,
+        searchAlbumsTotal: total,
+        searchAlbumsHasMore: res.albums.length > 0 && merged.length < total,
+        searchAlbumsLoaded: true,
+        loadingSearch: false,
+        loadingMoreSearch: false,
+      });
+    } else {
+      const offset = append ? get().searchPlaylists.length : 0;
+      const res = await api.searchPlaylists(keyword, GRID_PAGE_SIZE, offset);
+      if (seq !== searchRequestSeq) return;
+      const merged = append ? [...get().searchPlaylists, ...res.playlists] : res.playlists;
+      const total = res.total || (append ? get().searchPlaylistsTotal : 0);
+      set({
+        searchPlaylists: merged,
+        searchPlaylistsTotal: total,
+        searchPlaylistsHasMore: res.playlists.length > 0 && merged.length < total,
+        searchPlaylistsLoaded: true,
+        loadingSearch: false,
+        loadingMoreSearch: false,
+      });
+    }
+  } catch (e) {
+    if (seq !== searchRequestSeq) return;
+    set({
+      loadingSearch: false,
+      loadingMoreSearch: false,
+      error: formatError(e),
+    });
+  }
+}

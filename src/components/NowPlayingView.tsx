@@ -19,11 +19,12 @@ import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import type { LyricData, PlayMode, QualityLevel } from "../types";
 import { extractLuminousPalette, type LuminousPalette } from "../utils/color";
-import { QUALITY_META } from "../utils/qualityStyle";
+import { getQualityMeta } from "../utils/qualityStyle";
 import { CapsuleSlider } from "./CapsuleSlider";
 import { CommentPanel } from "./CommentPanel";
 import { CoverImage } from "./CoverImage";
 import { QualityMenu } from "./QualityMenu";
+import { VinylTurntable } from "./VinylTurntable";
 
 function formatTime(secs: number): string {
   if (!Number.isFinite(secs) || secs < 0) return "0:00";
@@ -44,7 +45,7 @@ function DetailProgressSlider({
   const progress = usePlayerStore((s) => s.progress);
   const maxSecs = Math.max(progress.duration_secs, 1);
   const badgeStyle = qualityLevel
-    ? QUALITY_META[qualityLevel].badgeClass
+    ? getQualityMeta(qualityLevel).badgeClass
     : "bg-white/75 text-zinc-700 border-white/80";
 
   return (
@@ -266,6 +267,8 @@ export function NowPlayingView() {
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openCollectModal = useLibraryStore((s) => s.openCollectModal);
   const search = useLibraryStore((s) => s.search);
+  const openArtist = useLibraryStore((s) => s.openArtist);
+  const openAlbum = useLibraryStore((s) => s.openAlbum);
 
   const [rightTab, setRightTab] = useState<"lyric" | "comment">("lyric");
   const [palette, setPalette] = useState<LuminousPalette>({
@@ -298,13 +301,28 @@ export function NowPlayingView() {
     void api.setPlayMode(next);
   };
 
-  const handleArtistClick = (artist: string) => {
+  const handleArtistClick = (artist: string, idx: number) => {
     setDetailOpen(false);
-    void search(artist);
+    const artistId = track?.artist_ids?.[idx];
+    if (artistId && artistId > 0) {
+      void openArtist(artistId);
+    } else {
+      void search(artist, "artist");
+    }
+  };
+
+  const handleAlbumClick = () => {
+    if (!track?.album) return;
+    setDetailOpen(false);
+    if (track.album_id && track.album_id > 0) {
+      void openAlbum(track.album_id);
+    } else {
+      void search(track.album, "album");
+    }
   };
 
   const qualityLabel = aq
-    ? `${QUALITY_META[aq.level].label} · ${aq.format.toUpperCase()}${
+    ? `${getQualityMeta(aq.level).label} · ${aq.format.toUpperCase()}${
         aq.bitrate_kbps > 0 ? ` · ${aq.bitrate_kbps} kbps` : ""
       }${aq.sample_rate_hz ? ` · ${(aq.sample_rate_hz / 1000).toFixed(1)}kHz` : ""}`
     : null;
@@ -315,7 +333,7 @@ export function NowPlayingView() {
       {track.cover_url && (
         <CoverImage
           src={track.cover_url}
-          size={240}
+          size={64}
           alt=""
           ariaHidden
           className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-45 blur-[64px] saturate-[1.7] brightness-[1.08]"
@@ -340,7 +358,7 @@ export function NowPlayingView() {
           className="liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-[#18181B] transition hover:bg-white/75 active:scale-95"
         >
           <ChevronDown className="h-4 w-4" />
-          收起 (Esc)
+          收起
         </button>
 
         <QualityMenu
@@ -353,26 +371,17 @@ export function NowPlayingView() {
 
       {/* 主体左右分栏 */}
       <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-6xl flex-1 items-center gap-12 px-10 pb-8">
-        {/* 左半区：旋转透明磨砂光环唱片 + 信息 + 播控 */}
+        {/* 左半区：黑胶唱片机 + 信息 + 播控 */}
         <div className="flex w-[390px] shrink-0 flex-col items-center">
-          <div className="liquid-vinyl-ring relative mb-6 flex h-[304px] w-[304px] items-center justify-center rounded-full">
-            <div className="flex h-[264px] w-[264px] items-center justify-center rounded-full border border-white/75 bg-gradient-to-tr from-white/55 via-white/20 to-white/60 shadow-inner">
-              <div
-                style={{ animationPlayState: isPlaying ? "running" : "paused" }}
-                className="animate-vinyl h-[228px] w-[228px] overflow-hidden rounded-full border-4 border-white/95 bg-zinc-100 shadow-lg"
-              >
-                <CoverImage
-                  src={track.cover_url}
-                  size={480}
-                  alt={track.name}
-                  className="h-full w-full object-cover"
-                  placeholderClassName="h-full w-full"
-                />
-              </div>
-            </div>
-          </div>
+          <VinylTurntable
+            trackId={track.id}
+            coverUrl={track.cover_url}
+            trackName={track.name}
+            isPlaying={isPlaying}
+            onTogglePlay={() => void api.togglePause()}
+          />
 
-          <div className="mb-4 w-full text-center">
+          <div className="mb-3.5 w-full text-center">
             <div className="flex items-center justify-center gap-2">
               <h1 className="truncate text-xl font-bold tracking-tight text-[#18181B]">
                 {track.name}
@@ -404,7 +413,7 @@ export function NowPlayingView() {
                 <span key={`${artist}-${i}`} className="inline-flex items-center">
                   <button
                     type="button"
-                    onClick={() => handleArtistClick(artist)}
+                    onClick={() => handleArtistClick(artist, i)}
                     className="hover:text-[#2563EB] hover:underline"
                   >
                     {artist}
@@ -415,7 +424,13 @@ export function NowPlayingView() {
               {track.album && (
                 <>
                   <span className="mx-1">·</span>
-                  <span className="max-w-[160px] truncate">{track.album}</span>
+                  <button
+                    type="button"
+                    onClick={handleAlbumClick}
+                    className="max-w-[160px] truncate hover:text-[#2563EB] hover:underline"
+                  >
+                    {track.album}
+                  </button>
                 </>
               )}
             </div>

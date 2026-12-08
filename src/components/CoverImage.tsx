@@ -2,6 +2,11 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { Music2 } from "lucide-react";
 import { useNetworkStore } from "../stores/useNetworkStore";
 import { coverThumb } from "../utils/image";
+import {
+  evictCachedCover,
+  getCachedCoverUrl,
+  rememberLoadedCover,
+} from "../utils/imageCache";
 
 interface CoverImageProps {
   src?: string | null;
@@ -14,9 +19,10 @@ interface CoverImageProps {
   decoding?: "async" | "sync" | "auto";
   ariaHidden?: boolean;
   fallbackIcon?: ReactNode;
+  deferMs?: number;
 }
 
-const RETRY_DELAYS_MS = [800, 2000];
+const RETRY_DELAYS_MS = [600, 1500, 3000];
 
 export function CoverImage({
   src,
@@ -25,49 +31,64 @@ export function CoverImage({
   className = "",
   placeholderClassName,
   style,
-  loading = "lazy",
-  decoding = "async",
+  loading = "eager",
+  decoding = "auto",
   ariaHidden,
   fallbackIcon,
+  deferMs = 0,
 }: CoverImageProps) {
   const isOnline = useNetworkStore((s) => s.isOnline);
   const reconnectTick = useNetworkStore((s) => s.reconnectTick);
 
-  const [status, setStatus] = useState<"loading" | "loaded" | "retrying" | "failed">("loading");
+  const cachedUrl = src ? getCachedCoverUrl(src, size) : null;
   const [attempt, setAttempt] = useState(0);
-  const [reloadSeq, setReloadSeq] = useState(0);
+  const [retryKey, setRetryKey] = useState(0);
+  const [failed, setFailed] = useState(!src);
+  const [deferReady, setDeferReady] = useState(
+    deferMs <= 0 || Boolean(cachedUrl)
+  );
 
-  const prevSrcRef = useRef(src);
+  const prevSrcSizeRef = useRef(`${src ?? ""}|${size}`);
   const prevTickRef = useRef(reconnectTick);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (prevSrcRef.current !== src) {
-      prevSrcRef.current = src;
+    const curKey = `${src ?? ""}|${size}`;
+    if (prevSrcSizeRef.current !== curKey) {
+      prevSrcSizeRef.current = curKey;
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
       setAttempt(0);
-      setReloadSeq(0);
-      setStatus("loading");
+      setRetryKey(0);
+      setFailed(!src);
+      setDeferReady(deferMs <= 0 || Boolean(src && getCachedCoverUrl(src, size)));
     }
-  }, [src]);
+  }, [src, size, deferMs]);
+
+  useEffect(() => {
+    if (!src || deferReady || deferMs <= 0) return;
+    const t = setTimeout(() => {
+      setDeferReady(true);
+    }, deferMs);
+    return () => clearTimeout(t);
+  }, [src, deferReady, deferMs]);
 
   useEffect(() => {
     if (reconnectTick !== prevTickRef.current) {
       prevTickRef.current = reconnectTick;
-      if (src && status !== "loaded") {
+      if (src && failed) {
         if (timerRef.current) {
           clearTimeout(timerRef.current);
           timerRef.current = null;
         }
         setAttempt(0);
-        setStatus("loading");
-        setReloadSeq((s) => s + 1);
+        setFailed(false);
+        setRetryKey((k) => k + 1);
       }
     }
-  }, [reconnectTick, status, src]);
+  }, [reconnectTick, failed, src]);
 
   useEffect(() => {
     return () => {
@@ -77,7 +98,10 @@ export function CoverImage({
     };
   }, []);
 
-  if (!src || status === "retrying" || status === "failed") {
+  if (!src || failed) {
+    if (ariaHidden && !placeholderClassName) {
+      return null;
+    }
     return (
       <div
         aria-hidden={ariaHidden}
@@ -91,33 +115,53 @@ export function CoverImage({
     );
   }
 
+  if (!deferReady) {
+    if (!placeholderClassName) {
+      return null;
+    }
+    return (
+      <div
+        aria-hidden={ariaHidden}
+        style={style}
+        className={`bg-zinc-100 ${placeholderClassName}`}
+      />
+    );
+  }
+
+  const imgUrl = cachedUrl ?? coverThumb(src, size, attempt);
+
+  const handleLoad = () => {
+    rememberLoadedCover(src, size, imgUrl);
+  };
+
   const handleError = () => {
+    if (cachedUrl) {
+      evictCachedCover(src, size);
+    }
     if (isOnline && attempt < RETRY_DELAYS_MS.length) {
       const delay = RETRY_DELAYS_MS[attempt];
       const nextAttempt = attempt + 1;
       if (timerRef.current) clearTimeout(timerRef.current);
-      setStatus("retrying");
       timerRef.current = setTimeout(() => {
         setAttempt(nextAttempt);
-        setReloadSeq((s) => s + 1);
-        setStatus("loading");
+        setRetryKey((k) => k + 1);
       }, delay);
     } else {
-      setStatus("failed");
+      setFailed(true);
     }
   };
 
   return (
     <img
-      key={`${src}-${reloadSeq}`}
-      src={coverThumb(src, size, reloadSeq)}
+      key={`${src}-${size}-${retryKey}`}
+      src={imgUrl}
       alt={alt}
       loading={loading}
       decoding={decoding}
       referrerPolicy="no-referrer"
       aria-hidden={ariaHidden}
       style={style}
-      onLoad={() => setStatus("loaded")}
+      onLoad={handleLoad}
       onError={handleError}
       className={className}
     />

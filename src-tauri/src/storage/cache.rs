@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary};
+use crate::models::{DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, Track};
 use crate::storage::cache_dir;
 
 const PLAYLIST_CACHE_TTL_SECS: i64 = 1800; // 30 分钟
@@ -22,6 +22,16 @@ fn playlists_path(uid: u64) -> PathBuf {
 
 fn playlist_detail_path(playlist_id: u64) -> PathBuf {
     cache_dir().join(format!("playlist_{playlist_id}.json"))
+}
+
+fn playlist_preview_path(playlist_id: u64) -> PathBuf {
+    cache_dir().join(format!("playlist_preview_{playlist_id}.json"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedPlaylistPreview {
+    updated_at: i64,
+    tracks: Vec<Track>,
 }
 
 pub fn load_playlists_cache(uid: u64) -> Option<Vec<PlaylistSummary>> {
@@ -77,6 +87,35 @@ pub fn load_playlist_detail_cache_stale(playlist_id: u64) -> Option<PlaylistDeta
 
 pub fn invalidate_playlist_detail_cache(playlist_id: u64) {
     let _ = fs::remove_file(playlist_detail_path(playlist_id));
+    invalidate_playlist_preview_cache(playlist_id);
+}
+
+pub fn load_playlist_preview_cache(playlist_id: u64) -> Option<Vec<Track>> {
+    let path = playlist_preview_path(playlist_id);
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedPlaylistPreview = serde_json::from_str(&content).ok()?;
+    if Utc::now().timestamp() - cached.updated_at > PLAYLIST_CACHE_TTL_SECS {
+        return None;
+    }
+    Some(cached.tracks)
+}
+
+pub fn save_playlist_preview_cache(playlist_id: u64, tracks: &[Track]) {
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let payload = CachedPlaylistPreview {
+        updated_at: Utc::now().timestamp(),
+        tracks: tracks.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = fs::write(playlist_preview_path(playlist_id), json);
+    }
+}
+
+pub fn invalidate_playlist_preview_cache(playlist_id: u64) {
+    let _ = fs::remove_file(playlist_preview_path(playlist_id));
 }
 
 pub fn save_playlist_detail_cache(detail: &PlaylistDetail) {

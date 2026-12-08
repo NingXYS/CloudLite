@@ -47,7 +47,10 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
     try {
       const snap = await api.getPlayerState();
       set({
-        snapshot: snap,
+        snapshot: {
+          ...snap,
+          queue: snap.queue ?? [],
+        },
         progress: {
           position_secs: snap.position_secs,
           duration_secs: snap.duration_secs,
@@ -58,15 +61,18 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       // ignore on startup
     }
 
-    events.onPlayerStateChanged((snap) => {
-      set({
-        snapshot: snap,
-        progress: {
-          position_secs: snap.position_secs,
-          duration_secs: snap.duration_secs,
-          buffering: snap.buffering,
+    events.onPlayerStateChanged((incoming) => {
+      set((s) => ({
+        snapshot: {
+          ...incoming,
+          queue: incoming.queue ?? s.snapshot.queue,
         },
-      });
+        progress: {
+          position_secs: incoming.position_secs,
+          duration_secs: incoming.duration_secs,
+          buffering: incoming.buffering,
+        },
+      }));
     });
 
     events.onPlayerProgress((prog) => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import type { QualityLevel } from "../types";
-import { QUALITY_META, QUALITY_OPTIONS } from "../utils/qualityStyle";
+import { getQualityMeta, QUALITY_OPTIONS } from "../utils/qualityStyle";
 
 interface QualityMenuProps {
   value: QualityLevel;
@@ -28,22 +28,13 @@ export function QualityMenu({
       }
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-
     window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [open]);
 
-  const current = QUALITY_META[value];
+  const current = getQualityMeta(value);
 
   return (
     <div ref={rootRef} className="relative">
@@ -67,12 +58,12 @@ export function QualityMenu({
 
       {open && (
         <div
-          className={`liquid-glass-popover animate-popover-in absolute right-0 z-50 w-52 rounded-2xl p-1.5 ${
+          className={`liquid-glass-popover animate-popover-in absolute right-0 z-50 max-h-80 w-56 overflow-y-auto rounded-2xl p-1.5 ${
             placement === "up" ? "bottom-full mb-2.5" : "top-full mt-2"
           }`}
         >
           {QUALITY_OPTIONS.map((opt) => {
-            const meta = QUALITY_META[opt];
+            const meta = getQualityMeta(opt);
             const selected = opt === value;
             return (
               <button

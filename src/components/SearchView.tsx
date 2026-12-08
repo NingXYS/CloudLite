@@ -1,21 +1,41 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Clock, FolderPlus, Heart, ListPlus, MessageSquare, Play, Plus, Trash2, X } from "lucide-react";
+import { Clock, Disc3, FolderPlus, Heart, ListPlus, MessageSquare, Play, Plus, Trash2, User, X } from "lucide-react";
 import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
-import type { Track } from "../types";
+import type { SearchTab, Track } from "../types";
 import { CoverImage } from "./CoverImage";
 import { EqualizerBars } from "./EqualizerBars";
+import { PlaylistHoverCard } from "./PlaylistHoverCard";
 import { TrackContextMenu, type TrackContextMenuState } from "./TrackContextMenu";
+import { TrackMetaLinks } from "./TrackMetaLinks";
 
 const ROW_HEIGHT = 56;
 const OVERSCAN = 8;
+
+const SEARCH_TABS: { key: SearchTab; label: string }[] = [
+  { key: "song", label: "单曲" },
+  { key: "artist", label: "歌手" },
+  { key: "album", label: "专辑" },
+  { key: "playlist", label: "歌单" },
+];
 
 function formatDuration(ms: number): string {
   const totalSecs = Math.floor(ms / 1000);
   const m = Math.floor(totalSecs / 60);
   const s = totalSecs % 60;
   return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+function formatPlayCount(count: number): string {
+  if (count >= 100_000_000) return `${(count / 100_000_000).toFixed(1)}亿`;
+  if (count >= 10_000) return `${(count / 10_000).toFixed(1)}万`;
+  return String(count);
+}
+
+function formatYear(ts: number): string {
+  if (!ts || ts <= 0) return "";
+  return String(new Date(ts).getFullYear());
 }
 
 interface SearchRowProps {
@@ -46,7 +66,7 @@ const SearchRow = memo(function SearchRow({
       style={{ height: ROW_HEIGHT }}
       onDoubleClick={() => void api.playTrack(track)}
       onContextMenu={(e) => onContextMenu(e, track)}
-      className={`group flex items-center justify-between rounded-xl px-3 transition-colors ${
+      className={`group flex select-none items-center justify-between rounded-xl px-3 transition-colors ${
         isCurrent ? "bg-blue-50/80" : "hover:bg-[#F3F4F6]/80"
       } ${!track.available ? "opacity-45" : ""}`}
     >
@@ -69,9 +89,7 @@ const SearchRow = memo(function SearchRow({
           >
             {track.name}
           </div>
-          <div className="truncate text-xs text-[#6B7280]">
-            {track.artists.join(" / ")} · {track.album}
-          </div>
+          <TrackMetaLinks track={track} />
         </div>
       </div>
 
@@ -82,7 +100,7 @@ const SearchRow = memo(function SearchRow({
           className={`rounded-lg p-1.5 transition active:scale-90 ${
             isLiked
               ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-              : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100"
+              : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
           }`}
         >
           <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
@@ -134,9 +152,20 @@ const SearchRow = memo(function SearchRow({
 
 export function SearchView() {
   const searchKeyword = useLibraryStore((s) => s.searchKeyword);
+  const searchTab = useLibraryStore((s) => s.searchTab);
+  const setSearchTab = useLibraryStore((s) => s.setSearchTab);
   const searchResults = useLibraryStore((s) => s.searchResults);
   const searchTotal = useLibraryStore((s) => s.searchTotal);
   const searchHasMore = useLibraryStore((s) => s.searchHasMore);
+  const searchArtists = useLibraryStore((s) => s.searchArtists);
+  const searchArtistsTotal = useLibraryStore((s) => s.searchArtistsTotal);
+  const searchArtistsHasMore = useLibraryStore((s) => s.searchArtistsHasMore);
+  const searchAlbums = useLibraryStore((s) => s.searchAlbums);
+  const searchAlbumsTotal = useLibraryStore((s) => s.searchAlbumsTotal);
+  const searchAlbumsHasMore = useLibraryStore((s) => s.searchAlbumsHasMore);
+  const searchPlaylists = useLibraryStore((s) => s.searchPlaylists);
+  const searchPlaylistsTotal = useLibraryStore((s) => s.searchPlaylistsTotal);
+  const searchPlaylistsHasMore = useLibraryStore((s) => s.searchPlaylistsHasMore);
   const loadingSearch = useLibraryStore((s) => s.loadingSearch);
   const loadingMoreSearch = useLibraryStore((s) => s.loadingMoreSearch);
   const searchHistory = useLibraryStore((s) => s.searchHistory);
@@ -145,6 +174,10 @@ export function SearchView() {
   const loadMoreSearch = useLibraryStore((s) => s.loadMoreSearch);
   const removeSearchHistory = useLibraryStore((s) => s.removeSearchHistory);
   const clearSearchHistory = useLibraryStore((s) => s.clearSearchHistory);
+  const openArtist = useLibraryStore((s) => s.openArtist);
+  const openAlbum = useLibraryStore((s) => s.openAlbum);
+  const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
+  const prefetchPlaylistPreviews = useLibraryStore((s) => s.prefetchPlaylistPreviews);
   const likedIds = useLibraryStore((s) => s.likedIds);
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openCollectModal = useLibraryStore((s) => s.openCollectModal);
@@ -172,11 +205,28 @@ export function SearchView() {
   }, []);
 
   useEffect(() => {
+    if (searchTab === "playlist" && searchPlaylists.length > 0) {
+      void prefetchPlaylistPreviews(searchPlaylists.slice(0, 10).map((p) => p.id));
+    }
+  }, [searchTab, searchPlaylists, prefetchPlaylistPreviews]);
+
+  const handlePlayPlaylist = async (id: number) => {
+    try {
+      const detail = await api.getPlaylistTracks(id, false);
+      if (detail.tracks.length > 0) {
+        await api.playPlaylist(detail.tracks, 0);
+      }
+    } catch {
+      void selectPlaylist(id);
+    }
+  };
+
+  useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
     setScrollTop(0);
-  }, [searchKeyword]);
+  }, [searchKeyword, searchTab]);
 
   const handleScroll = useCallback(() => {
     if (rafRef.current !== null) return;
@@ -225,11 +275,36 @@ export function SearchView() {
   );
   const visibleTracks = searchResults.slice(startIdx, endIdx);
 
+  const activeTotal =
+    searchTab === "song"
+      ? searchTotal
+      : searchTab === "artist"
+      ? searchArtistsTotal
+      : searchTab === "album"
+      ? searchAlbumsTotal
+      : searchPlaylistsTotal;
+  const activeCount =
+    searchTab === "song"
+      ? searchResults.length
+      : searchTab === "artist"
+      ? searchArtists.length
+      : searchTab === "album"
+      ? searchAlbums.length
+      : searchPlaylists.length;
+  const activeHasMore =
+    searchTab === "song"
+      ? searchHasMore
+      : searchTab === "artist"
+      ? searchArtistsHasMore
+      : searchTab === "album"
+      ? searchAlbumsHasMore
+      : searchPlaylistsHasMore;
+
   return (
     <main
       ref={scrollRef}
       onScroll={handleScroll}
-      className="flex-1 overflow-y-auto px-6 pb-28 pt-2"
+      className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3"
     >
       <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
         {!searchKeyword ? (
@@ -238,7 +313,7 @@ export function SearchView() {
               搜索音乐
             </h2>
             <p className="mt-1 text-xs text-[#6B7280]">
-              在上方输入歌曲名、歌手或专辑名称，按回车或点击「搜索」
+              在上方输入歌曲名、歌手、专辑或歌单名称，按回车或点击「搜索」
             </p>
 
             {searchHistory.length > 0 && (
@@ -282,17 +357,38 @@ export function SearchView() {
           </div>
         ) : (
           <>
-            <div className="mb-5 flex items-end justify-between">
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <h2 className="text-xl font-bold tracking-tight text-[#18181B]">
                   搜索 "{searchKeyword}"
                 </h2>
                 <p className="mt-1 text-xs text-[#6B7280]">
                   已显示{" "}
-                  <span className="font-mono-num">{searchResults.length}</span> /{" "}
-                  <span className="font-mono-num">{searchTotal}</span>{" "}
-                  首结果（双击单曲插播，保留原队列）
+                  <span className="font-mono-num">{activeCount}</span> /{" "}
+                  <span className="font-mono-num">{activeTotal}</span>{" "}
+                  条结果
+                  {searchTab === "song" ? "（双击单曲插播，保留原队列）" : ""}
                 </p>
+              </div>
+
+              <div className="flex items-center gap-1.5 rounded-full border border-[#E6E8EC] bg-[#F8F9FB] p-1">
+                {SEARCH_TABS.map((tab) => {
+                  const active = searchTab === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => void setSearchTab(tab.key)}
+                      className={`rounded-full px-3.5 py-1 text-xs font-medium transition ${
+                        active
+                          ? "bg-[#18181B] text-white shadow-2xs"
+                          : "text-zinc-600 hover:text-[#18181B]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -301,7 +397,7 @@ export function SearchView() {
                 <span>{error}</span>
                 <button
                   type="button"
-                  onClick={() => void search(searchKeyword)}
+                  onClick={() => void search(searchKeyword, searchTab)}
                   className="ml-3 shrink-0 rounded-lg bg-white px-2.5 py-1 font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
                 >
                   重试
@@ -313,42 +409,130 @@ export function SearchView() {
               <div className="py-16 text-center text-xs text-zinc-400">
                 正在搜索...
               </div>
-            ) : searchResults.length === 0 ? (
+            ) : activeCount === 0 ? (
               <div className="py-16 text-center text-xs text-zinc-400">
-                未找到与 "{searchKeyword}" 相关的歌曲
+                未找到与 "{searchKeyword}" 相关的结果
               </div>
             ) : (
               <>
-                <div
-                  style={{
-                    height: searchResults.length * ROW_HEIGHT,
-                    position: "relative",
-                  }}
-                >
+                {searchTab === "song" && (
                   <div
-                    style={{ transform: `translateY(${startIdx * ROW_HEIGHT}px)` }}
+                    style={{
+                      height: searchResults.length * ROW_HEIGHT,
+                      position: "relative",
+                    }}
                   >
-                    {visibleTracks.map((track, offset) => {
-                      const idx = startIdx + offset;
-                      return (
-                        <SearchRow
-                          key={`${track.id}-${idx}`}
-                          track={track}
-                          idx={idx}
-                          isCurrent={currentTrackId === track.id}
-                          isPlaying={isPlaying}
-                          isLiked={likedIds.has(track.id)}
-                          onToggleLike={handleToggleLike}
-                          onCollect={handleCollect}
-                          onComment={handleComment}
-                          onContextMenu={handleContextMenu}
-                        />
-                      );
-                    })}
+                    <div
+                      style={{ transform: `translateY(${startIdx * ROW_HEIGHT}px)` }}
+                    >
+                      {visibleTracks.map((track, offset) => {
+                        const idx = startIdx + offset;
+                        return (
+                          <SearchRow
+                            key={`${track.id}-${idx}`}
+                            track={track}
+                            idx={idx}
+                            isCurrent={currentTrackId === track.id}
+                            isPlaying={isPlaying}
+                            isLiked={likedIds.has(track.id)}
+                            onToggleLike={handleToggleLike}
+                            onCollect={handleCollect}
+                            onComment={handleComment}
+                            onContextMenu={handleContextMenu}
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                {searchHasMore && (
+                {searchTab === "artist" && (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                    {searchArtists.map((artist) => (
+                      <button
+                        key={artist.id}
+                        type="button"
+                        onClick={() => void openArtist(artist.id)}
+                        className="group flex flex-col items-center rounded-2xl border border-[#E6E8EC]/80 bg-[#F8F9FB]/60 p-4 text-center transition hover:border-[#2563EB]/30 hover:bg-white hover:shadow-md active:scale-[0.98]"
+                      >
+                        <CoverImage
+                          src={artist.avatar_url}
+                          size={200}
+                          alt={artist.name}
+                          className="h-24 w-24 rounded-full border border-[#E6E8EC] object-cover shadow-xs"
+                          placeholderClassName="h-24 w-24 rounded-full"
+                          fallbackIcon={<User className="h-8 w-8 text-zinc-400" />}
+                        />
+                        <div className="mt-3 w-full truncate text-[13px] font-semibold text-[#18181B] group-hover:text-[#2563EB]">
+                          {artist.name}
+                        </div>
+                        {artist.alias.length > 0 && (
+                          <div className="mt-0.5 w-full truncate text-[11px] text-zinc-500">
+                            {artist.alias[0]}
+                          </div>
+                        )}
+                        <div className="mt-1 text-[11px] text-zinc-400">
+                          {artist.music_count} 首 · {artist.album_count} 专辑
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {searchTab === "album" && (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                    {searchAlbums.map((album) => (
+                      <button
+                        key={album.id}
+                        type="button"
+                        onClick={() => void openAlbum(album.id)}
+                        className="group rounded-2xl border border-[#E6E8EC]/80 bg-[#F8F9FB]/60 p-3 text-left transition hover:border-[#2563EB]/30 hover:bg-white hover:shadow-md active:scale-[0.98]"
+                      >
+                        <CoverImage
+                          src={album.cover_url}
+                          size={220}
+                          alt={album.name}
+                          className="aspect-square w-full rounded-xl object-cover shadow-xs"
+                          placeholderClassName="aspect-square w-full rounded-xl"
+                          fallbackIcon={<Disc3 className="h-8 w-8 text-zinc-400" />}
+                        />
+                        <div className="mt-2.5 truncate text-[13px] font-semibold text-[#18181B] group-hover:text-[#2563EB]">
+                          {album.name}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-zinc-500">
+                          {album.artist_name || "未知歌手"}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between text-[11px] text-zinc-400">
+                          <span>{formatYear(album.publish_time)}</span>
+                          <span>{album.track_count} 首</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {searchTab === "playlist" && (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                    {searchPlaylists.map((pl) => (
+                      <PlaylistHoverCard
+                        key={pl.id}
+                        playlistId={pl.id}
+                        name={pl.name}
+                        coverUrl={pl.cover_url}
+                        badgeText={
+                          pl.play_count > 0
+                            ? formatPlayCount(pl.play_count)
+                            : `${pl.track_count} 首`
+                        }
+                        subtitle={pl.creator_name || undefined}
+                        onOpen={() => void selectPlaylist(pl.id)}
+                        onPlayAll={() => void handlePlayPlaylist(pl.id)}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {activeHasMore && (
                   <div className="py-6 text-center">
                     <button
                       onClick={() => void loadMoreSearch()}

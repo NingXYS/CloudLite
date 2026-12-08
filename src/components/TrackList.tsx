@@ -17,6 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api/tauri";
+import { useAuthStore } from "../stores/useAuthStore";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
 import type { Track } from "../types";
@@ -24,6 +25,7 @@ import { formatError } from "../utils/error";
 import { CoverImage } from "./CoverImage";
 import { EqualizerBars } from "./EqualizerBars";
 import { TrackContextMenu, type TrackContextMenuState } from "./TrackContextMenu";
+import { TrackMetaLinks } from "./TrackMetaLinks";
 
 const ROW_HEIGHT = 56;
 const OVERSCAN = 8;
@@ -104,7 +106,7 @@ const TrackRow = memo(function TrackRow({
       onContextMenu={(e) => {
         if (!manageMode) onContextMenu(e, track, idx);
       }}
-      className={`group relative flex items-center justify-between rounded-xl px-3 transition-colors ${
+      className={`group relative flex select-none items-center justify-between rounded-xl px-3 transition-colors ${
         isDragOver ? "border-t-2 border-[#2563EB]" : ""
       } ${
         selected
@@ -140,6 +142,7 @@ const TrackRow = memo(function TrackRow({
           src={track.cover_url}
           size={80}
           alt={track.name}
+          deferMs={idx < 24 ? 0 : 45}
           className="h-9 w-9 shrink-0 rounded-lg object-cover"
           placeholderClassName="h-9 w-9 shrink-0 rounded-lg"
         />
@@ -152,9 +155,7 @@ const TrackRow = memo(function TrackRow({
           >
             {track.name}
           </div>
-          <div className="truncate text-xs text-[#6B7280]">
-            {track.artists.join(" / ")} · {track.album}
-          </div>
+          <TrackMetaLinks track={track} disabled={manageMode} />
         </div>
       </div>
 
@@ -199,7 +200,7 @@ const TrackRow = memo(function TrackRow({
             className={`rounded-lg p-1.5 transition active:scale-90 ${
               isLiked
                 ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-                : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100"
+                : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
             }`}
           >
             <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
@@ -260,9 +261,12 @@ const TrackRow = memo(function TrackRow({
 });
 
 export function TrackList() {
+  const user = useAuthStore((s) => s.user);
+  const playlists = useLibraryStore((s) => s.playlists);
   const currentDetail = useLibraryStore((s) => s.currentDetail);
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
   const selectPlaylist = useLibraryStore((s) => s.selectPlaylist);
+  const subscribePlaylist = useLibraryStore((s) => s.subscribePlaylist);
   const loadingTracks = useLibraryStore((s) => s.loadingTracks);
   const error = useLibraryStore((s) => s.error);
   const likedIds = useLibraryStore((s) => s.likedIds);
@@ -277,7 +281,18 @@ export function TrackList() {
 
   const tracks = currentDetail?.tracks ?? [];
   const summary = currentDetail?.summary;
-  const canEdit = Boolean(summary && !summary.subscribed);
+  const isOwnPlaylist = Boolean(
+    summary &&
+      (summary.creator_id != null && user?.uid != null
+        ? summary.creator_id === user.uid
+        : playlists.some((p) => p.id === summary.id && !p.subscribed))
+  );
+  const isSubscribed = Boolean(
+    summary &&
+      (playlists.some((p) => p.id === summary.id && p.subscribed) || summary.subscribed)
+  );
+  const canEdit = isOwnPlaylist;
+  const [subscribing, setSubscribing] = useState(false);
 
   const [manageMode, setManageMode] = useState(false);
   const [draftTracks, setDraftTracks] = useState<Track[]>([]);
@@ -526,7 +541,7 @@ export function TrackList() {
     <main
       ref={scrollRef}
       onScroll={handleScroll}
-      className="flex-1 overflow-y-auto px-6 pb-28 pt-2"
+      className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3"
     >
       <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
         {/* 歌单 Hero 头图区 */}
@@ -558,7 +573,7 @@ export function TrackList() {
                     <Play className="h-3.5 w-3.5 fill-current" />
                     播放全部
                   </button>
-                  {canEdit && (
+                  {canEdit ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -573,7 +588,28 @@ export function TrackList() {
                       <ListChecks className="h-3.5 w-3.5" />
                       {manageMode ? "退出管理" : "管理"}
                     </button>
-                  )}
+                  ) : summary ? (
+                    <button
+                      type="button"
+                      disabled={subscribing}
+                      onClick={() => {
+                        setSubscribing(true);
+                        void subscribePlaylist(summary.id, !isSubscribed)
+                          .catch((e) => {
+                            pushNotice("sub_err", `操作失败：${formatError(e)}`);
+                          })
+                          .finally(() => setSubscribing(false));
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-medium transition active:scale-[0.97] disabled:opacity-50 ${
+                        isSubscribed
+                          ? "border-[#E02D3E]/25 bg-[#FFF1F2] text-[#E02D3E]"
+                          : "border-[#E6E8EC] bg-[#F8F9FB] text-zinc-700 hover:bg-[#ECEEF2]"
+                      }`}
+                    >
+                      <Heart className={`h-3.5 w-3.5 ${isSubscribed ? "fill-current" : ""}`} />
+                      {isSubscribed ? "已收藏" : "收藏歌单"}
+                    </button>
+                  ) : null}
                 </div>
               )}
             </div>

@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { api, events } from "./api/tauri";
+import { AlbumDetailView } from "./components/AlbumDetailView";
+import { ArtistDetailView } from "./components/ArtistDetailView";
 import { AuthModal } from "./components/AuthModal";
 import { CollectToPlaylistModal } from "./components/CollectToPlaylistModal";
 import { CommentDrawer } from "./components/CommentDrawer";
@@ -24,7 +26,6 @@ export function App() {
   const loadDailyRecommend = useLibraryStore((s) => s.loadDailyRecommend);
   const loadLikedIds = useLibraryStore((s) => s.loadLikedIds);
   const resetLibrary = useLibraryStore((s) => s.reset);
-  const triggerSearchFocus = useLibraryStore((s) => s.triggerSearchFocus);
   const { init: initPlayer, notice } = usePlayerStore();
   const statusBanner = useNetworkStore((s) => s.statusBanner);
   const initNetworkListeners = useNetworkStore((s) => s.initNetworkListeners);
@@ -61,41 +62,12 @@ export function App() {
         target?.tagName === "SELECT" ||
         target?.isContentEditable;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "q") {
-        e.preventDefault();
-        void api.appQuit();
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        usePlayerStore.getState().setDetailOpen(false);
-        triggerSearchFocus();
-        return;
-      }
-
-      if (e.key === "Escape") {
-        const ls = useLibraryStore.getState();
-        if (ls.collectModalTracks) {
-          ls.closeCollectModal();
-          return;
-        }
-        const ps = usePlayerStore.getState();
-        if (ps.detailOpen) {
-          ps.setDetailOpen(false);
-          return;
-        }
-        if (ls.commentDrawerTrack) {
-          ls.closeCommentDrawer();
-          return;
-        }
-        if (ps.queueOpen) {
-          ps.setQueueOpen(false);
-          return;
-        }
-      }
-
       if (inInput) return;
+
+      if (e.key === "Tab") {
+        e.preventDefault();
+        return;
+      }
 
       if (e.code === "Space") {
         e.preventDefault();
@@ -133,7 +105,7 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [triggerSearchFocus]);
+  }, []);
 
   if (!initialized) {
     return (
@@ -159,6 +131,10 @@ export function App() {
             <DailyRecommendView />
           ) : activeView === "search" ? (
             <SearchView />
+          ) : activeView === "artist" ? (
+            <ArtistDetailView />
+          ) : activeView === "album" ? (
+            <AlbumDetailView />
           ) : (
             <TrackList />
           )}
