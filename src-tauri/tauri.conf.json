@@ -31,7 +31,11 @@
     "shortDescription": "轻量现代网易云音乐桌面客户端",
     "linux": {
       "deb": {
-        "depends": ["mpv"]
+        "depends": [
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-libav"
+        ]
       }
     },
     "icon": [

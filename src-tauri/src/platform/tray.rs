@@ -634,19 +634,24 @@ mod tests {
             lines: vec![
                 LyricLine {
                     time_secs: 10.0,
+                    end_secs: Some(20.0),
                     text: "Hello world".to_string(),
                     translation: Some("你好世界".to_string()),
                     romaji: None,
+                    words: vec![],
                 },
                 LyricLine {
                     time_secs: 20.0,
+                    end_secs: None,
                     text: "No translation line".to_string(),
                     translation: None,
                     romaji: None,
+                    words: vec![],
                 },
             ],
             has_translation: true,
             has_romaji: false,
+            has_word_timing: false,
             instrumental: false,
         };
 
@@ -663,6 +668,7 @@ mod tests {
             lines: vec![],
             has_translation: false,
             has_romaji: false,
+            has_word_timing: false,
             instrumental: true,
         };
         assert_eq!(find_active_lyric_line(&inst, 15.0, false), None);

@@ -496,60 +496,18 @@ pub async fn library_like_song_comment(
     Ok(like)
 }
 
-static THUMB_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+#[tauri::command]
+pub fn library_get_cover_proxy_base() -> Option<String> {
+    crate::storage::cover_cache::cover_proxy_base_url()
+}
 
 #[tauri::command]
 pub async fn library_fetch_cover_thumb_data_url(url: String) -> Result<String, AppError> {
-    let parsed = reqwest::Url::parse(&url)
-        .map_err(|_| AppError::InvalidInput("无效的封面 URL".to_string()))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(AppError::InvalidInput("不支持的 URL 协议".to_string()));
-    }
-    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if !host.ends_with(".music.126.net") && !host.ends_with(".126.net") {
-        return Err(AppError::InvalidInput("不允许的封面域名".to_string()));
-    }
-
-    let client = THUMB_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(6))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    });
-
-    let resp = client
-        .get(parsed)
-        .send()
-        .await
-        .map_err(|e| AppError::Protocol(format!("拉取封面缩略图失败: {e}")))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::Protocol(format!(
-            "封面缩略图响应异常: {}",
-            resp.status()
-        )));
-    }
-
-    let mime = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
-        .filter(|m| matches!(m.as_str(), "image/jpeg" | "image/png" | "image/webp" | "image/gif"))
-        .unwrap_or_else(|| "image/jpeg".to_string());
-
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| AppError::Protocol(format!("读取封面缩略图失败: {e}")))?;
-
-    if bytes.len() > 128 * 1024 {
-        return Err(AppError::InvalidInput("封面缩略图体积过大".to_string()));
-    }
-
+    let cover = crate::storage::cover_cache::fetch_or_load(&url).await?;
     use base64::Engine as _;
     Ok(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&bytes)
+        "data:{};base64,{}",
+        cover.mime,
+        base64::engine::general_purpose::STANDARD.encode(&cover.bytes)
     ))
 }

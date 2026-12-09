@@ -164,8 +164,12 @@ pub fn save_daily_recommend_cache(uid: u64, data: &DailyRecommendResult) {
     }
 }
 
+const LYRIC_CACHE_VERSION: u8 = 2;
+
 #[derive(Debug, Serialize, Deserialize)]
 struct CachedLyric {
+    #[serde(default)]
+    version: u8,
     updated_at: i64,
     data: LyricData,
 }
@@ -174,6 +178,9 @@ pub fn load_lyric_cache(song_id: u64) -> Option<LyricData> {
     let path = cache_dir().join("lyrics").join(format!("{song_id}.json"));
     let content = fs::read_to_string(path).ok()?;
     let cached: CachedLyric = serde_json::from_str(&content).ok()?;
+    if cached.version < LYRIC_CACHE_VERSION {
+        return None;
+    }
     if Utc::now().timestamp() - cached.updated_at > LYRIC_CACHE_TTL_SECS {
         return None;
     }
@@ -186,6 +193,7 @@ pub fn save_lyric_cache(data: &LyricData) {
         return;
     }
     let payload = CachedLyric {
+        version: LYRIC_CACHE_VERSION,
         updated_at: Utc::now().timestamp(),
         data: data.clone(),
     };

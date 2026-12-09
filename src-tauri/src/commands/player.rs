@@ -101,3 +101,11 @@ pub async fn player_set_quality(
 ) -> Result<(), AppError> {
     state.player.set_quality(level).await
 }
+
+#[tauri::command]
+pub async fn player_set_spectrum_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), AppError> {
+    state.player.set_spectrum_enabled(enabled).await
+}

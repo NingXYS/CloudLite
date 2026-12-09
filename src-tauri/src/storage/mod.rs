@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod cover_cache;
 pub mod credentials;
 pub mod settings;
 

@@ -1,3 +1,4 @@
+pub mod backend;
 pub mod controller;
-pub mod mpv_ipc;
+pub mod gst_engine;
 pub mod queue;

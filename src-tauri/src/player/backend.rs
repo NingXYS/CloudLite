@@ -1,0 +1,24 @@
+use crate::error::AppError;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AudioBackendEvent {
+    TimePos(f64),
+    Duration(f64),
+    Paused(bool),
+    SampleRate(Option<u32>),
+    Buffering(bool),
+    TrackReady,
+    EndOfStream,
+    StreamError(String),
+    Spectrum(Vec<f32>),
+}
+
+pub trait AudioBackend: Send + Sync {
+    fn load_url(&self, url: &str) -> Result<(), AppError>;
+    fn set_pause(&self, paused: bool) -> Result<(), AppError>;
+    fn seek_absolute(&self, position_secs: f64) -> Result<(), AppError>;
+    fn set_volume(&self, volume: u8) -> Result<(), AppError>;
+    fn set_spectrum_enabled(&self, enabled: bool) -> Result<(), AppError>;
+    fn stop(&self) -> Result<(), AppError>;
+    fn shutdown(&self);
+}

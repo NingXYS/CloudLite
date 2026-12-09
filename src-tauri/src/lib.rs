@@ -21,7 +21,7 @@ use crate::commands::auth::{
 use crate::commands::library::{
     library_create_playlist, library_delete_playlist, library_delete_song_comment,
     library_fetch_cover_thumb_data_url, library_get_album_detail, library_get_artist_albums,
-    library_get_artist_detail,
+    library_get_artist_detail, library_get_cover_proxy_base,
     library_get_daily_recommend, library_get_liked_ids, library_get_playlist_preview,
     library_get_playlist_tracks, library_get_playlists, library_get_song_comments, library_get_song_lyric,
     library_like_song_comment, library_playlist_add_tracks, library_playlist_remove_tracks,
@@ -32,7 +32,8 @@ use crate::commands::library::{
 use crate::commands::player::{
     player_clear_queue, player_enqueue_next, player_enqueue_tail, player_get_state, player_next,
     player_play_playlist, player_play_track, player_prev, player_remove_queue_item, player_seek,
-    player_set_play_mode, player_set_quality, player_set_volume, player_toggle_pause,
+    player_set_play_mode, player_set_quality, player_set_spectrum_enabled, player_set_volume,
+    player_toggle_pause,
 };
 use crate::platform::tray::init_tray;
 use crate::player::controller::{PlayerBroadcastEvent, PlayerController};
@@ -47,8 +48,6 @@ pub fn run() {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
-
-    crate::player::mpv_ipc::cleanup_orphan_mpv_sockets();
 
     let settings = load_settings();
     let protocol: Arc<dyn NcmProtocol> =
@@ -68,6 +67,8 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let state = app.state::<AppState>();
+
+            let _ = crate::storage::cover_cache::start_local_cover_server();
 
             match init_tray(&handle, &state) {
                 Ok(ctrl) => {
@@ -148,6 +149,9 @@ pub fn run() {
                         PlayerBroadcastEvent::Notice(notice) => {
                             let _ = handle.emit("player:notice", notice);
                         }
+                        PlayerBroadcastEvent::Spectrum(bars) => {
+                            let _ = handle.emit("player:spectrum", bars);
+                        }
                     }
                 }
             });
@@ -194,6 +198,7 @@ pub fn run() {
             library_reply_song_comment,
             library_delete_song_comment,
             library_like_song_comment,
+            library_get_cover_proxy_base,
             library_fetch_cover_thumb_data_url,
             library_get_album_detail,
             library_get_artist_albums,
@@ -217,6 +222,7 @@ pub fn run() {
             player_set_volume,
             player_set_play_mode,
             player_set_quality,
+            player_set_spectrum_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("构建 Tauri 应用失败");

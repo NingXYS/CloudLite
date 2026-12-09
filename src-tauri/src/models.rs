@@ -321,11 +321,22 @@ pub struct DailyRecommendResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricWord {
+    pub start_secs: f64,
+    pub duration_secs: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricLine {
     pub time_secs: f64,
+    #[serde(default)]
+    pub end_secs: Option<f64>,
     pub text: String,
     pub translation: Option<String>,
     pub romaji: Option<String>,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +345,8 @@ pub struct LyricData {
     pub lines: Vec<LyricLine>,
     pub has_translation: bool,
     pub has_romaji: bool,
+    #[serde(default)]
+    pub has_word_timing: bool,
     pub instrumental: bool,
 }
 

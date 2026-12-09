@@ -16,7 +16,7 @@ use crate::models::{
     StreamInfo, Track, UserProfile,
 };
 use crate::protocol::client::{ClientProfile, EapiClient};
-use crate::protocol::lyric::parse_lrc_bundle;
+use crate::protocol::lyric::parse_lyric_bundle;
 use crate::protocol::NcmProtocol;
 
 const MAIN_HOST: &str = "interface.music.163.com";
@@ -859,38 +859,69 @@ impl NcmProtocol for NeteaseProtocol {
     }
 
     async fn get_song_lyric(&self, song_id: u64) -> Result<LyricData, AppError> {
-        let (val, _) = self
+        let v1_res = self
             .client
             .eapi_post(
                 MAIN_HOST,
-                "/api/song/lyric",
+                "/api/song/lyric/v1",
                 json!({
                     "id": song_id,
                     "cp": false,
-                    "lv": -1,
-                    "tv": -1,
-                    "rv": -1,
-                    "kv": -1
+                    "tv": 0,
+                    "lv": 0,
+                    "rv": 0,
+                    "kv": 0,
+                    "yv": 0,
+                    "ytv": 0,
+                    "yrv": 0
                 }),
                 ClientProfile::Pc,
             )
-            .await?;
+            .await;
 
-        let code = val["code"].as_i64().unwrap_or(-1);
-        if code != 200 {
-            return Err(AppError::Protocol(format!("获取歌词失败: code={code}")));
-        }
+        let val = match v1_res {
+            Ok((v, _)) if v["code"].as_i64().unwrap_or(-1) == 200 => v,
+            _ => {
+                let (fallback_val, _) = self
+                    .client
+                    .eapi_post(
+                        MAIN_HOST,
+                        "/api/song/lyric",
+                        json!({
+                            "id": song_id,
+                            "cp": false,
+                            "lv": -1,
+                            "tv": -1,
+                            "rv": -1,
+                            "kv": -1
+                        }),
+                        ClientProfile::Pc,
+                    )
+                    .await?;
+                let code = fallback_val["code"].as_i64().unwrap_or(-1);
+                if code != 200 {
+                    return Err(AppError::Protocol(format!("获取歌词失败: code={code}")));
+                }
+                fallback_val
+            }
+        };
 
         let nolyric = val["nolyric"].as_bool().unwrap_or(false);
         let raw_lrc = val["lrc"]["lyric"].as_str().unwrap_or_default();
         let raw_tlyric = val["tlyric"]["lyric"].as_str();
         let raw_romalrc = val["romalrc"]["lyric"].as_str();
+        let raw_yrc = val["yrc"]["lyric"].as_str();
+        let raw_ytlrc = val["ytlrc"]["lyric"].as_str();
+        let raw_yromalrc = val["yromalrc"]["lyric"].as_str();
 
-        Ok(parse_lrc_bundle(
+        Ok(parse_lyric_bundle(
             song_id,
             raw_lrc,
             raw_tlyric,
             raw_romalrc,
+            raw_yrc,
+            raw_ytlrc,
+            raw_yromalrc,
             nolyric,
         ))
     }

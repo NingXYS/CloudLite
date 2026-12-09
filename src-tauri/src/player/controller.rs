@@ -11,7 +11,8 @@ use crate::models::{
     ActualQualityInfo, NoticePayload, PlayMode, PlaybackStatus, PlayerSnapshot, ProgressPayload,
     QualityLevel, StreamInfo, Track,
 };
-use crate::player::mpv_ipc::{MpvEvent, MpvIpc};
+use crate::player::backend::{AudioBackend, AudioBackendEvent};
+use crate::player::gst_engine::GStreamerBackend;
 use crate::player::queue::PlayQueue;
 use crate::protocol::NcmProtocol;
 use crate::storage::settings::{load_settings, update_settings};
@@ -21,6 +22,7 @@ pub enum PlayerBroadcastEvent {
     StateChanged(PlayerSnapshot),
     Progress(ProgressPayload),
     Notice(NoticePayload),
+    Spectrum(Vec<f32>),
 }
 
 struct PlayerInner {
@@ -33,11 +35,13 @@ struct PlayerInner {
     duration_secs: f64,
     buffering: bool,
     pending_seek_secs: Option<f64>,
+    last_seek_at: Option<Instant>,
     pending_pause_after_load: bool,
     retry_count: u8,
     consecutive_skip_count: usize,
     load_seq: u64,
-    mpv: Option<MpvIpc>,
+    spectrum_enabled: bool,
+    backend: Option<Arc<dyn AudioBackend>>,
 }
 
 pub struct PlayerController {
@@ -49,7 +53,7 @@ pub struct PlayerController {
 impl PlayerController {
     pub fn new(protocol: Arc<dyn NcmProtocol>) -> Arc<Self> {
         let settings = load_settings();
-        let (tx, _) = broadcast::channel(128);
+        let (tx, _) = broadcast::channel(256);
 
         let mut queue = PlayQueue::default();
         queue.mode = settings.play_mode;
@@ -64,11 +68,13 @@ impl PlayerController {
             duration_secs: 0.0,
             buffering: false,
             pending_seek_secs: None,
+            last_seek_at: None,
             pending_pause_after_load: false,
             retry_count: 0,
             consecutive_skip_count: 0,
             load_seq: 0,
-            mpv: None,
+            spectrum_enabled: false,
+            backend: None,
         };
 
         Arc::new(Self {
@@ -82,38 +88,48 @@ impl PlayerController {
         self.tx.subscribe()
     }
 
-    fn ensure_mpv(
+    fn ensure_backend(
         self: &Arc<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + '_>> {
         Box::pin(async move {
             let mut guard = self.inner.lock().await;
-            if guard.mpv.is_some() {
+            if guard.backend.is_some() {
                 return Ok(());
             }
-            let (ipc, evt_rx) = MpvIpc::spawn().await?;
-            ipc.set_volume(guard.volume)?;
-            guard.mpv = Some(ipc);
+            let (gst_backend, evt_rx) = GStreamerBackend::spawn()?;
+            gst_backend.set_volume(guard.volume)?;
+            let _ = gst_backend.set_spectrum_enabled(guard.spectrum_enabled);
+            guard.backend = Some(Arc::new(gst_backend));
             drop(guard);
 
             let controller = Arc::clone(self);
             tokio::spawn(async move {
-                controller.run_mpv_event_loop(evt_rx).await;
+                controller.run_backend_event_loop(evt_rx).await;
             });
             Ok(())
         })
     }
 
-    async fn run_mpv_event_loop(
+    async fn run_backend_event_loop(
         self: Arc<Self>,
-        mut evt_rx: tokio::sync::mpsc::UnboundedReceiver<MpvEvent>,
+        mut evt_rx: tokio::sync::mpsc::UnboundedReceiver<AudioBackendEvent>,
     ) {
         let mut last_progress_emit = Instant::now() - Duration::from_secs(1);
         while let Some(evt) = evt_rx.recv().await {
             match evt {
-                MpvEvent::TimePos(pos) => {
+                AudioBackendEvent::TimePos(pos) => {
                     let mut guard = self.inner.lock().await;
+                    // 刚发起 seek 时，丢弃事件通道中残留的旧位置，避免进度条瞬间回弹
+                    if let Some(seek_at) = guard.last_seek_at {
+                        if seek_at.elapsed() < Duration::from_millis(600)
+                            && (pos - guard.position_secs).abs() > 2.0
+                        {
+                            continue;
+                        }
+                        guard.last_seek_at = None;
+                    }
                     guard.position_secs = pos;
-                    if last_progress_emit.elapsed() >= Duration::from_millis(250) {
+                    if last_progress_emit.elapsed() >= Duration::from_millis(200) {
                         last_progress_emit = Instant::now();
                         let payload = ProgressPayload {
                             position_secs: guard.position_secs,
@@ -123,24 +139,27 @@ impl PlayerController {
                         let _ = self.tx.send(PlayerBroadcastEvent::Progress(payload));
                     }
                 }
-                MpvEvent::Duration(dur) => {
+                AudioBackendEvent::Duration(dur) => {
                     let mut guard = self.inner.lock().await;
                     guard.duration_secs = dur;
                 }
-                MpvEvent::Pause(paused) => {
+                AudioBackendEvent::Paused(paused) => {
                     let mut guard = self.inner.lock().await;
                     if guard.queue.current().is_some() && guard.status != PlaybackStatus::Loading {
-                        guard.status = if paused {
+                        let next_status = if paused {
                             PlaybackStatus::Paused
                         } else {
                             PlaybackStatus::Playing
                         };
-                        let snap = snapshot_meta_from(&guard);
-                        drop(guard);
-                        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                        if guard.status != next_status {
+                            guard.status = next_status;
+                            let snap = snapshot_meta_from(&guard);
+                            drop(guard);
+                            let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                        }
                     }
                 }
-                MpvEvent::AudioParams { sample_rate } => {
+                AudioBackendEvent::SampleRate(sample_rate) => {
                     let mut guard = self.inner.lock().await;
                     if let Some(ref mut aq) = guard.actual_quality {
                         if aq.sample_rate_hz != sample_rate {
@@ -151,7 +170,7 @@ impl PlayerController {
                         }
                     }
                 }
-                MpvEvent::Buffering(buf) => {
+                AudioBackendEvent::Buffering(buf) => {
                     let mut guard = self.inner.lock().await;
                     guard.buffering = buf;
                     let payload = ProgressPayload {
@@ -161,7 +180,7 @@ impl PlayerController {
                     };
                     let _ = self.tx.send(PlayerBroadcastEvent::Progress(payload));
                 }
-                MpvEvent::FileLoaded => {
+                AudioBackendEvent::TrackReady => {
                     let mut guard = self.inner.lock().await;
                     let seek_to = guard.pending_seek_secs.take();
                     let pause_after = guard.pending_pause_after_load;
@@ -171,41 +190,33 @@ impl PlayerController {
                     } else {
                         PlaybackStatus::Playing
                     };
-                    if let Some(ref mpv) = guard.mpv {
+                    if let Some(ref backend) = guard.backend {
                         if let Some(pos) = seek_to {
-                            let _ = mpv.seek_absolute(pos);
+                            let _ = backend.seek_absolute(pos);
                         }
-                        let _ = mpv.set_pause(pause_after);
+                        let _ = backend.set_pause(pause_after);
                     }
                     let snap = snapshot_meta_from(&guard);
                     drop(guard);
                     let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                 }
-                MpvEvent::EndFile { reason } => {
+                AudioBackendEvent::EndOfStream => {
                     let seq = self.inner.lock().await.load_seq;
-                    if reason == "eof" {
-                        let ctrl = Arc::clone(&self);
-                        tokio::spawn(async move {
-                            let _ = ctrl.play_next_internal_if_seq(false, Some(seq)).await;
-                        });
-                    } else if reason == "error" {
-                        let ctrl = Arc::clone(&self);
-                        tokio::spawn(async move {
-                            ctrl.handle_stream_error(seq).await;
-                        });
-                    }
+                    let ctrl = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        let _ = ctrl.play_next_internal_if_seq(false, Some(seq)).await;
+                    });
                 }
-                MpvEvent::ProcessExited => {
-                    warn!("mpv 进程已退出");
-                    let mut guard = self.inner.lock().await;
-                    guard.mpv = None;
-                    if guard.status == PlaybackStatus::Playing {
-                        guard.status = PlaybackStatus::Paused;
-                        let snap = snapshot_meta_from(&guard);
-                        drop(guard);
-                        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
-                    }
-                    break;
+                AudioBackendEvent::StreamError(msg) => {
+                    warn!("音频后端流错误: {msg}");
+                    let seq = self.inner.lock().await.load_seq;
+                    let ctrl = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        ctrl.handle_stream_error(seq).await;
+                    });
+                }
+                AudioBackendEvent::Spectrum(bars) => {
+                    let _ = self.tx.send(PlayerBroadcastEvent::Spectrum(bars));
                 }
             }
         }
@@ -305,8 +316,8 @@ impl PlayerController {
                 guard.actual_quality = None;
                 guard.position_secs = 0.0;
                 guard.duration_secs = 0.0;
-                if let Some(ref mpv) = guard.mpv {
-                    let _ = mpv.stop();
+                if let Some(ref backend) = guard.backend {
+                    let _ = backend.stop();
                 }
             }
             let snap = snapshot_with_queue(&guard);
@@ -328,8 +339,8 @@ impl PlayerController {
         guard.actual_quality = None;
         guard.position_secs = 0.0;
         guard.duration_secs = 0.0;
-        if let Some(ref mpv) = guard.mpv {
-            let _ = mpv.stop();
+        if let Some(ref backend) = guard.backend {
+            let _ = backend.stop();
         }
         let snap = snapshot_with_queue(&guard);
         drop(guard);
@@ -346,18 +357,17 @@ impl PlayerController {
             guard.pending_pause_after_load = !guard.pending_pause_after_load;
             return Ok(());
         }
-        if guard.mpv.is_none() {
+        if guard.backend.is_none() {
             drop(guard);
             return self.load_current_track(None, false, false).await;
         }
         let target_paused = guard.status != PlaybackStatus::Paused;
         let res = guard
-            .mpv
+            .backend
             .as_ref()
-            .expect("mpv checked above")
+            .expect("backend checked above")
             .set_pause(target_paused);
         if let Err(e) = res {
-            guard.mpv = None;
             return Err(e);
         }
         guard.status = if target_paused {
@@ -392,18 +402,24 @@ impl PlayerController {
     }
 
     pub async fn seek(&self, position_secs: f64) -> Result<(), AppError> {
-        let mut guard = self.inner.lock().await;
-        guard.position_secs = position_secs.max(0.0);
-        if let Some(ref mpv) = guard.mpv {
-            mpv.seek_absolute(guard.position_secs)?;
-        }
-        let payload = ProgressPayload {
-            position_secs: guard.position_secs,
-            duration_secs: guard.duration_secs,
-            buffering: guard.buffering,
+        let target_pos = position_secs.max(0.0);
+        let (backend_opt, payload) = {
+            let mut guard = self.inner.lock().await;
+            guard.position_secs = target_pos;
+            guard.last_seek_at = Some(Instant::now());
+            let payload = ProgressPayload {
+                position_secs: guard.position_secs,
+                duration_secs: guard.duration_secs,
+                buffering: guard.buffering,
+            };
+            (guard.backend.clone(), payload)
         };
-        drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::Progress(payload));
+        if let Some(backend) = backend_opt {
+            tokio::task::spawn_blocking(move || backend.seek_absolute(target_pos))
+                .await
+                .map_err(|e| AppError::Player(format!("执行进度跳转任务失败: {e}")))??;
+        }
         Ok(())
     }
 
@@ -411,8 +427,8 @@ impl PlayerController {
         let vol = volume.min(100);
         let mut guard = self.inner.lock().await;
         guard.volume = vol;
-        if let Some(ref mpv) = guard.mpv {
-            let _ = mpv.set_volume(vol);
+        if let Some(ref backend) = guard.backend {
+            let _ = backend.set_volume(vol);
         }
         let snap = snapshot_meta_from(&guard);
         drop(guard);
@@ -453,6 +469,15 @@ impl PlayerController {
 
         if has_track {
             self.load_current_track(Some(pos), was_paused, false).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_spectrum_enabled(&self, enabled: bool) -> Result<(), AppError> {
+        let mut guard = self.inner.lock().await;
+        guard.spectrum_enabled = enabled;
+        if let Some(ref backend) = guard.backend {
+            backend.set_spectrum_enabled(enabled)?;
         }
         Ok(())
     }
@@ -564,7 +589,7 @@ impl PlayerController {
         mut pause_after: bool,
         is_retry: bool,
     ) -> Result<(), AppError> {
-        self.ensure_mpv().await?;
+        self.ensure_backend().await?;
 
         let seq = {
             let mut guard = self.inner.lock().await;
@@ -585,6 +610,7 @@ impl PlayerController {
                     .ok_or_else(|| AppError::InvalidInput("当前播放队列为空".to_string()))?;
                 guard.status = PlaybackStatus::Loading;
                 guard.position_secs = seek_secs.unwrap_or(0.0);
+                guard.last_seek_at = None;
                 guard.duration_secs = (track.duration_ms as f64) / 1000.0;
                 guard.pending_seek_secs = seek_secs;
                 guard.pending_pause_after_load = pause_after;
@@ -669,12 +695,11 @@ impl PlayerController {
                 is_trial: stream.is_trial,
             });
             let pause_now = guard.pending_pause_after_load;
-            if let Some(ref mpv) = guard.mpv {
-                if let Err(e) = mpv.load_url(&stream.url) {
-                    guard.mpv = None;
-                    return Err(e);
+            if let Some(ref backend) = guard.backend {
+                backend.load_url(&stream.url)?;
+                if pause_now {
+                    let _ = backend.set_pause(true);
                 }
-                let _ = mpv.set_pause(pause_now);
             }
             let snap = snapshot_meta_from(&guard);
             drop(guard);
@@ -684,9 +709,9 @@ impl PlayerController {
     }
 
     pub async fn shutdown(&self) {
-        let mpv_opt = self.inner.lock().await.mpv.take();
-        if let Some(mpv) = mpv_opt {
-            mpv.shutdown().await;
+        let backend_opt = self.inner.lock().await.backend.take();
+        if let Some(backend) = backend_opt {
+            backend.shutdown();
         }
     }
 }
