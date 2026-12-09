@@ -155,14 +155,24 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
     }
   };
 
+  const dark = variant === "nowPlaying";
+
   const renderItem = (c: SongComment) => {
     const isMine = currentUid > 0 && c.user.uid === currentUid;
     return (
       <div
         key={c.comment_id}
-        className={`rounded-2xl p-3 transition ${
-          variant === "nowPlaying"
-            ? "bg-white/45 hover:bg-white/65"
+        style={
+          dark
+            ? {
+                backgroundColor: "var(--np-surface-soft)",
+                borderColor: "var(--np-border)",
+              }
+            : undefined
+        }
+        className={`rounded-2xl p-3.5 transition ${
+          dark
+            ? "border hover:bg-white/[0.09]"
             : "hover:bg-black/[0.03]"
         }`}
       >
@@ -177,36 +187,72 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
           />
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-xs font-semibold text-[#18181B]">
+              <span
+                className={`truncate text-xs font-semibold ${dark ? "" : "text-[#18181B]"}`}
+                style={dark ? { color: "var(--np-fg)" } : undefined}
+              >
                 {c.user.nickname}
               </span>
-              <span className="shrink-0 text-[10px] text-zinc-400">
+              <span
+                className={`shrink-0 text-[10px] ${dark ? "" : "text-zinc-400"}`}
+                style={dark ? { color: "var(--np-idle)" } : undefined}
+              >
                 {formatCommentTime(c)}
                 {c.ip_location ? ` · ${c.ip_location}` : ""}
               </span>
             </div>
 
-            <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-[#18181B]">
+            <p
+              className={`mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed ${
+                dark ? "" : "text-[#18181B]"
+              }`}
+              style={dark ? { color: "var(--np-fg)", opacity: 0.92 } : undefined}
+            >
               {c.content}
             </p>
 
             {c.be_replied && (
-              <div className="mt-1.5 rounded-xl border border-zinc-200/70 bg-black/[0.03] px-2.5 py-1.5 text-[11px] text-zinc-600">
-                <span className="font-medium text-zinc-700">
+              <div
+                style={
+                  dark
+                    ? {
+                        backgroundColor: "var(--np-inset)",
+                        borderColor: "var(--np-border)",
+                        color: "var(--np-muted)",
+                      }
+                    : undefined
+                }
+                className={`mt-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] ${
+                  dark ? "" : "border-zinc-200/70 bg-black/[0.03] text-zinc-600"
+                }`}
+              >
+                <span
+                  className={`font-medium ${dark ? "" : "text-zinc-700"}`}
+                  style={dark ? { color: "var(--np-fg)" } : undefined}
+                >
                   @{c.be_replied.user.nickname}：
                 </span>
-                <span className={c.be_replied.deleted ? "italic text-zinc-400" : ""}>
+                <span className={c.be_replied.deleted ? "italic opacity-60" : ""}>
                   {c.be_replied.content}
                 </span>
               </div>
             )}
 
-            <div className="mt-2 flex items-center gap-3 text-[11px] text-zinc-500">
+            <div
+              className={`mt-2 flex items-center gap-3 text-[11px] ${
+                dark ? "" : "text-zinc-500"
+              }`}
+              style={dark ? { color: "var(--np-muted)" } : undefined}
+            >
               <button
                 type="button"
                 onClick={() => void handleToggleLike(c)}
                 className={`inline-flex items-center gap-1 transition active:scale-90 ${
-                  c.liked ? "font-semibold text-[#E02D3E]" : "hover:text-[#18181B]"
+                  c.liked
+                    ? "font-semibold text-[#FB7185]"
+                    : dark
+                      ? "hover:opacity-100 opacity-80"
+                      : "hover:text-[#18181B]"
                 }`}
               >
                 <ThumbsUp className={`h-3 w-3 ${c.liked ? "fill-current" : ""}`} />
@@ -218,25 +264,25 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
               <button
                 type="button"
                 onClick={() => setReplyTarget(c)}
-                className="hover:text-[#2563EB]"
+                className={dark ? "opacity-80 hover:opacity-100" : "hover:text-[#2563EB]"}
               >
                 回复
               </button>
 
-              {isMine && (
-                confirmDeleteId === c.comment_id ? (
+              {isMine &&
+                (confirmDeleteId === c.comment_id ? (
                   <span className="inline-flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => void handleDelete(c.comment_id)}
-                      className="font-medium text-[#E02D3E] hover:underline"
+                      className="font-medium text-[#FB7185] hover:underline"
                     >
                       确认删除
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(null)}
-                      className="text-zinc-400 hover:text-zinc-600"
+                      className={dark ? "opacity-65 hover:opacity-100" : "text-zinc-400 hover:text-zinc-600"}
                     >
                       取消
                     </button>
@@ -245,13 +291,16 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteId(c.comment_id)}
-                    className="inline-flex items-center gap-0.5 text-zinc-400 hover:text-[#E02D3E]"
+                    className={`inline-flex items-center gap-0.5 ${
+                      dark
+                        ? "opacity-65 hover:text-[#FB7185] hover:opacity-100"
+                        : "text-zinc-400 hover:text-[#E02D3E]"
+                    }`}
                   >
                     <Trash2 className="h-3 w-3" />
                     删除
                   </button>
-                )
-              )}
+                ))}
             </div>
           </div>
         </div>
@@ -263,43 +312,72 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex-1 space-y-4 overflow-y-auto px-3 py-2">
         {loading ? (
-          <div className="flex h-40 items-center justify-center text-xs text-zinc-500">
+          <div
+            className={`flex h-40 items-center justify-center text-xs ${
+              dark ? "" : "text-zinc-500"
+            }`}
+            style={dark ? { color: "var(--np-muted)" } : undefined}
+          >
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             正在加载评论...
           </div>
         ) : error ? (
-          <div className="rounded-xl border border-red-200 bg-red-50/90 p-3 text-xs text-red-600">
+          <div
+            className={`rounded-xl border p-3 text-xs ${
+              dark
+                ? "border-rose-400/30 bg-rose-500/15 text-rose-200"
+                : "border-red-200 bg-red-50/90 text-red-600"
+            }`}
+          >
             <div>{error}</div>
             <button
               type="button"
               onClick={() => void loadInitial()}
-              className="mt-2 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+              className={`mt-2 rounded-lg px-2.5 py-1 text-xs font-medium ${
+                dark
+                  ? "bg-white/15 text-white hover:bg-white/25"
+                  : "bg-white text-red-600 shadow-2xs hover:bg-red-100/60"
+              }`}
             >
               重试
             </button>
           </div>
         ) : hotComments.length === 0 && comments.length === 0 ? (
-          <div className="flex h-40 flex-col items-center justify-center gap-1.5 text-xs text-zinc-400">
-            <MessageSquare className="h-6 w-6 opacity-40" />
+          <div
+            className={`flex h-40 flex-col items-center justify-center gap-1.5 text-xs ${
+              dark ? "" : "text-zinc-400"
+            }`}
+            style={dark ? { color: "var(--np-muted)" } : undefined}
+          >
+            <MessageSquare className="h-6 w-6 opacity-45" />
             <span>暂无评论，来抢沙发吧</span>
           </div>
         ) : (
           <>
             {hotComments.length > 0 && (
               <div>
-                <div className="mb-1.5 flex items-center gap-1 px-2 text-[11px] font-semibold text-[#E02D3E]">
+                <div
+                  className={`mb-2 flex items-center gap-1.5 px-2 text-xs font-semibold ${
+                    dark ? "text-[#FB7185]" : "text-[#E02D3E]"
+                  }`}
+                >
                   <Flame className="h-3.5 w-3.5" />
                   精彩评论
                 </div>
-                <div className="space-y-1.5">{hotComments.map(renderItem)}</div>
+                <div className="space-y-2">{hotComments.map(renderItem)}</div>
               </div>
             )}
 
             <div>
-              <div className="mb-1.5 px-2 text-[11px] font-semibold text-zinc-500">
+              <div
+                className={`mb-2 px-2 text-xs font-semibold ${
+                  dark ? "" : "text-zinc-500"
+                }`}
+                style={dark ? { color: "var(--np-muted)" } : undefined}
+              >
                 最新评论 ({total})
               </div>
-              <div className="space-y-1.5">{comments.map(renderItem)}</div>
+              <div className="space-y-2">{comments.map(renderItem)}</div>
             </div>
 
             {hasMore && (
@@ -308,7 +386,11 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
                   type="button"
                   disabled={loadingMore}
                   onClick={() => void handleLoadMore()}
-                  className="rounded-full border border-[#E6E8EC] bg-white/80 px-4 py-1.5 text-xs font-medium text-zinc-700 hover:bg-white disabled:opacity-50"
+                  className={
+                    dark
+                      ? "np-glass-btn rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50"
+                      : "rounded-full border border-[#E6E8EC] bg-white/80 px-4 py-1.5 text-xs font-medium text-zinc-700 hover:bg-white disabled:opacity-50"
+                  }
                 >
                   {loadingMore ? "加载中..." : "加载更多评论"}
                 </button>
@@ -321,19 +403,39 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
       {/* 底部发表/回复输入框 */}
       <form
         onSubmit={handleSubmit}
+        style={
+          dark
+            ? {
+                borderColor: "var(--np-border)",
+                backgroundColor: "var(--np-surface-soft)",
+              }
+            : undefined
+        }
         className={`shrink-0 border-t px-3 pt-2.5 ${
-          variant === "nowPlaying"
-            ? "border-white/50 bg-white/35 pb-2 backdrop-blur-md"
+          dark
+            ? "rounded-2xl pb-3 backdrop-blur-xl"
             : "border-[#E6E8EC]/80 bg-white/75 pb-24"
         }`}
       >
         {replyTarget && (
-          <div className="mb-1.5 flex items-center justify-between rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] text-[#2563EB]">
+          <div
+            style={
+              dark
+                ? {
+                    backgroundColor: "var(--np-hover)",
+                    color: "var(--np-fg)",
+                  }
+                : undefined
+            }
+            className={`mb-1.5 flex items-center justify-between rounded-lg px-2.5 py-1 text-[11px] ${
+              dark ? "" : "bg-blue-50 text-[#2563EB]"
+            }`}
+          >
             <span className="truncate">回复 @{replyTarget.user.nickname}</span>
             <button
               type="button"
               onClick={() => setReplyTarget(null)}
-              className="ml-2 shrink-0 rounded p-0.5 hover:bg-blue-100"
+              className="ml-2 shrink-0 rounded p-0.5 hover:bg-white/15"
             >
               <X className="h-3 w-3" />
             </button>
@@ -350,20 +452,50 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
               }
             }}
             placeholder={
-              replyTarget ? `回复 @${replyTarget.user.nickname}...` : "写下你的评论... (Ctrl+Enter 发送)"
+              replyTarget
+                ? `回复 @${replyTarget.user.nickname}...`
+                : "写下你的评论... (Ctrl+Enter 发送)"
             }
             maxLength={140}
             rows={2}
-            className="min-h-[52px] flex-1 resize-none rounded-xl border border-[#E6E8EC] bg-white/90 px-3 py-2 text-xs text-[#18181B] placeholder-zinc-400 outline-none focus:border-[#2563EB]/50 focus:ring-2 focus:ring-[#2563EB]/10"
+            style={
+              dark
+                ? {
+                    backgroundColor: "var(--np-inset)",
+                    borderColor: "var(--np-border)",
+                    color: "var(--np-fg)",
+                  }
+                : undefined
+            }
+            className={
+              dark
+                ? "min-h-[52px] flex-1 resize-none rounded-xl border px-3 py-2 text-xs placeholder:text-white/40 outline-none focus:border-white/35"
+                : "min-h-[52px] flex-1 resize-none rounded-xl border border-[#E6E8EC] bg-white/90 px-3 py-2 text-xs text-[#18181B] placeholder-zinc-400 outline-none focus:border-[#2563EB]/50 focus:ring-2 focus:ring-[#2563EB]/10"
+            }
           />
           <div className="flex flex-col items-end gap-1">
-            <span className="font-mono-num text-[10px] text-zinc-400">
+            <span
+              className={`font-mono-num text-[10px] ${dark ? "" : "text-zinc-400"}`}
+              style={dark ? { color: "var(--np-idle)" } : undefined}
+            >
               {draft.length}/140
             </span>
             <button
               type="submit"
               disabled={!draft.trim() || submitting}
-              className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#2563EB] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#1D4ED8] active:scale-95 disabled:opacity-50"
+              style={
+                dark
+                  ? {
+                      backgroundColor: "var(--np-selected)",
+                      color: "var(--np-selected-ink)",
+                    }
+                  : undefined
+              }
+              className={
+                dark
+                  ? "inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-semibold transition active:scale-95 disabled:opacity-45"
+                  : "inline-flex h-8 items-center gap-1 rounded-xl bg-[#2563EB] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#1D4ED8] active:scale-95 disabled:opacity-50"
+              }
             >
               {submitting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { Music2 } from "lucide-react";
 import { useNetworkStore } from "../stores/useNetworkStore";
 import { coverThumb } from "../utils/image";
@@ -22,7 +29,7 @@ interface CoverImageProps {
   deferMs?: number;
 }
 
-const RETRY_DELAYS_MS = [600, 1500, 3000];
+const RETRY_DELAYS_MS = [350, 900, 2000];
 
 export function CoverImage({
   src,
@@ -44,10 +51,13 @@ export function CoverImage({
   const [attempt, setAttempt] = useState(0);
   const [retryKey, setRetryKey] = useState(0);
   const [failed, setFailed] = useState(!src);
+  const [retrying, setRetrying] = useState(false);
+  const [loaded, setLoaded] = useState(() => Boolean(cachedUrl));
   const [deferReady, setDeferReady] = useState(
     deferMs <= 0 || Boolean(cachedUrl)
   );
 
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const prevSrcSizeRef = useRef(`${src ?? ""}|${size}`);
   const prevTickRef = useRef(reconnectTick);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -60,10 +70,13 @@ export function CoverImage({
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+      const nextCached = src ? getCachedCoverUrl(src, size) : null;
       setAttempt(0);
       setRetryKey(0);
       setFailed(!src);
-      setDeferReady(deferMs <= 0 || Boolean(src && getCachedCoverUrl(src, size)));
+      setRetrying(false);
+      setLoaded(Boolean(nextCached));
+      setDeferReady(deferMs <= 0 || Boolean(nextCached));
     }
   }, [src, size, deferMs]);
 
@@ -85,6 +98,8 @@ export function CoverImage({
         }
         setAttempt(0);
         setFailed(false);
+        setRetrying(false);
+        setLoaded(false);
         setRetryKey((k) => k + 1);
       }
     }
@@ -97,6 +112,19 @@ export function CoverImage({
       }
     };
   }, []);
+
+  const imgUrl = src ? cachedUrl ?? coverThumb(src, size, attempt) : "";
+
+  // 若图片已同步命中 WebKitGTK MemoryCache，首帧直接可见无需渐入
+  useLayoutEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0 && !loaded) {
+      setLoaded(true);
+      if (src && imgUrl) {
+        rememberLoadedCover(src, size, imgUrl);
+      }
+    }
+  }, [imgUrl, loaded, src, size]);
 
   if (!src || failed) {
     if (ariaHidden && !placeholderClassName) {
@@ -115,7 +143,8 @@ export function CoverImage({
     );
   }
 
-  if (!deferReady) {
+  // 延迟挂载或正在静默等待重试期间，绝不保留破损 <img>，彻底杜绝 WebKitGTK 蓝色 [?] 图标与 alt 文本外露
+  if (!deferReady || retrying) {
     if (!placeholderClassName) {
       return null;
     }
@@ -123,36 +152,41 @@ export function CoverImage({
       <div
         aria-hidden={ariaHidden}
         style={style}
-        className={`bg-zinc-100 ${placeholderClassName}`}
+        className={`bg-zinc-200/35 ${placeholderClassName}`}
       />
     );
   }
 
-  const imgUrl = cachedUrl ?? coverThumb(src, size, attempt);
-
   const handleLoad = () => {
+    setLoaded(true);
     rememberLoadedCover(src, size, imgUrl);
   };
 
   const handleError = () => {
+    setLoaded(false);
     if (cachedUrl) {
       evictCachedCover(src, size);
     }
     if (isOnline && attempt < RETRY_DELAYS_MS.length) {
       const delay = RETRY_DELAYS_MS[attempt];
       const nextAttempt = attempt + 1;
+      setRetrying(true);
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         setAttempt(nextAttempt);
         setRetryKey((k) => k + 1);
+        setRetrying(false);
       }, delay);
     } else {
       setFailed(true);
     }
   };
 
+  const visibilityClass = loaded ? "" : "opacity-0";
+
   return (
     <img
+      ref={imgRef}
       key={`${src}-${size}-${retryKey}`}
       src={imgUrl}
       alt={alt}
@@ -163,7 +197,7 @@ export function CoverImage({
       style={style}
       onLoad={handleLoad}
       onError={handleError}
-      className={className}
+      className={`${className} transition-opacity duration-150 ${visibilityClass}`.trim()}
     />
   );
 }

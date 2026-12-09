@@ -8,6 +8,7 @@ interface QualityMenuProps {
   onChange: (level: QualityLevel) => void;
   placement?: "up" | "down";
   glass?: boolean;
+  variant?: "light" | "immersive";
 }
 
 export function QualityMenu({
@@ -15,6 +16,7 @@ export function QualityMenu({
   onChange,
   placement = "up",
   glass = true,
+  variant = "light",
 }: QualityMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -35,32 +37,42 @@ export function QualityMenu({
   }, [open]);
 
   const current = getQualityMeta(value);
+  const isImmersive = variant === "immersive";
 
   return (
     <div ref={rootRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[#18181B] transition active:scale-95 ${
-          glass
-            ? "liquid-glass-pill hover:bg-white/75"
-            : "border border-[#E6E8EC] bg-[#F8F9FB] hover:bg-[#ECEEF2]"
-        }`}
+        style={
+          isImmersive
+            ? { color: open ? "var(--np-fg)" : "var(--np-muted)" }
+            : undefined
+        }
+        className={
+          isImmersive
+            ? "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 py-1 text-xs font-semibold transition hover:opacity-100 active:scale-95"
+            : `inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium text-[#18181B] transition active:scale-95 ${
+                glass
+                  ? "liquid-glass-pill hover:bg-white/75"
+                  : "border border-[#E6E8EC] bg-[#F8F9FB] hover:bg-[#ECEEF2]"
+              }`
+        }
       >
         <span className={`h-2 w-2 rounded-full ${current.dotClass}`} />
         <span>{current.label}</span>
         <ChevronDown
-          className={`h-3.5 w-3.5 text-zinc-500 transition-transform duration-150 ${
-            open ? "rotate-180" : ""
-          }`}
+          className={`h-3.5 w-3.5 transition-transform duration-150 ${
+            isImmersive ? "opacity-75" : "text-zinc-500"
+          } ${open ? "rotate-180" : ""}`}
         />
       </button>
 
       {open && (
         <div
-          className={`liquid-glass-popover animate-popover-in absolute right-0 z-50 max-h-80 w-56 overflow-y-auto rounded-2xl p-1.5 ${
-            placement === "up" ? "bottom-full mb-2.5" : "top-full mt-2"
-          }`}
+          className={`animate-popover-in absolute right-0 z-50 max-h-80 w-56 overflow-y-auto rounded-2xl p-1.5 ${
+            isImmersive ? "np-popover" : "liquid-glass-popover"
+          } ${placement === "up" ? "bottom-full mb-2.5" : "top-full mt-2"}`}
         >
           {QUALITY_OPTIONS.map((opt) => {
             const meta = getQualityMeta(opt);
@@ -73,11 +85,23 @@ export function QualityMenu({
                   onChange(opt);
                   setOpen(false);
                 }}
-                className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition ${
-                  selected
-                    ? "bg-blue-500/10 text-[#18181B]"
-                    : "text-zinc-700 hover:bg-black/[0.04]"
-                }`}
+                style={
+                  isImmersive
+                    ? {
+                        backgroundColor: selected ? "var(--np-hover)" : undefined,
+                        color: selected ? "var(--np-fg)" : "var(--np-muted)",
+                      }
+                    : undefined
+                }
+                className={
+                  isImmersive
+                    ? "flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition hover:bg-white/10"
+                    : `flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition ${
+                        selected
+                          ? "bg-blue-500/10 text-[#18181B]"
+                          : "text-zinc-700 hover:bg-black/[0.04]"
+                      }`
+                }
               >
                 <div className="flex items-center gap-2.5">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${meta.dotClass}`} />
@@ -85,12 +109,21 @@ export function QualityMenu({
                     <div className="text-xs font-semibold leading-tight">
                       {meta.label}
                     </div>
-                    <div className="mt-0.5 text-[10px] text-zinc-500">
+                    <div
+                      className={`mt-0.5 text-[10px] ${
+                        isImmersive ? "opacity-65" : "text-zinc-500"
+                      }`}
+                    >
                       {meta.subtitle}
                     </div>
                   </div>
                 </div>
-                {selected && <Check className="h-3.5 w-3.5 text-[#2563EB]" />}
+                {selected && (
+                  <Check
+                    className={`h-3.5 w-3.5 ${isImmersive ? "" : "text-[#2563EB]"}`}
+                    style={isImmersive ? { color: "var(--np-fg)" } : undefined}
+                  />
+                )}
               </button>
             );
           })}

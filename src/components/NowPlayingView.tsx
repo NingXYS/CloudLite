@@ -1,260 +1,300 @@
-import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
-  FolderPlus,
-  Heart,
-  MessageSquare,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
+import {
+  Disc3,
+  Image as ImageIcon,
   Music2,
-  Pause,
-  Play,
-  Repeat,
-  Repeat1,
-  Shuffle,
-  SkipBack,
-  SkipForward,
+  SlidersHorizontal,
+  Trash2,
+  Volume1,
   Volume2,
+  X,
 } from "lucide-react";
 import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { usePlayerStore } from "../stores/usePlayerStore";
-import type { LyricData, PlayMode, QualityLevel } from "../types";
-import { extractLuminousPalette, type LuminousPalette } from "../utils/color";
+import type { PlayMode, QualityLevel } from "../types";
+import {
+  DEFAULT_IMMERSIVE_THEME,
+  extractImmersiveTheme,
+  getCachedImmersiveTheme,
+  type ImmersiveTheme,
+} from "../utils/color";
+import { coverThumb } from "../utils/image";
+import { getCachedCoverUrl, prefetchCovers } from "../utils/imageCache";
 import { getQualityMeta } from "../utils/qualityStyle";
-import { CapsuleSlider } from "./CapsuleSlider";
 import { CommentPanel } from "./CommentPanel";
 import { CoverImage } from "./CoverImage";
+import { EqualizerBars } from "./EqualizerBars";
+import { FluidBackdrop, type BackdropMode } from "./FluidBackdrop";
+import { ImmersiveLyricView } from "./ImmersiveLyricView";
+import { ImmersiveSlider } from "./ImmersiveSlider";
+import {
+  NcmCollectIcon,
+  NcmCommentIcon,
+  NcmHeartIcon,
+  NcmLoopIcon,
+  NcmLoopOneIcon,
+  NcmNextIcon,
+  NcmPauseIcon,
+  NcmPlayIcon,
+  NcmPrevIcon,
+  NcmQueueIcon,
+  NcmShuffleIcon,
+} from "./NeteaseIcons";
 import { QualityMenu } from "./QualityMenu";
+import { SpectrumProgressBar } from "./SpectrumProgressBar";
 import { VinylTurntable } from "./VinylTurntable";
 
-function formatTime(secs: number): string {
-  if (!Number.isFinite(secs) || secs < 0) return "0:00";
-  const m = Math.floor(secs / 60);
-  const s = Math.floor(secs % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
+type ArtworkStyle = "cover" | "vinyl";
+type RightPanelMode = "lyric" | "comment" | "queue" | "none";
+
+interface NowPlayingPrefs {
+  artworkStyle: ArtworkStyle;
+  backdropMode: BackdropMode;
+  rightPanel: RightPanelMode;
+  lyricBlur: boolean;
+  wordMotion: boolean;
+  showSpectrum: boolean;
+  showTranslation: boolean;
+  showRomaji: boolean;
 }
 
-function DetailProgressSlider({
+const PREFS_STORAGE_KEY = "cloudlite:nowplaying-prefs:v1";
+
+const DEFAULT_PREFS: NowPlayingPrefs = {
+  artworkStyle: "cover",
+  backdropMode: "fluid",
+  rightPanel: "lyric",
+  lyricBlur: true,
+  wordMotion: true,
+  showSpectrum: true,
+  showTranslation: true,
+  showRomaji: false,
+};
+
+function loadPrefs(): NowPlayingPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<NowPlayingPrefs>;
+    return {
+      artworkStyle: parsed.artworkStyle === "vinyl" ? "vinyl" : "cover",
+      backdropMode:
+        parsed.backdropMode === "fluid-static" || parsed.backdropMode === "blur"
+          ? parsed.backdropMode
+          : "fluid",
+      rightPanel:
+        parsed.rightPanel === "comment" ||
+        parsed.rightPanel === "queue" ||
+        parsed.rightPanel === "none"
+          ? parsed.rightPanel
+          : "lyric",
+      lyricBlur: typeof parsed.lyricBlur === "boolean" ? parsed.lyricBlur : true,
+      wordMotion: typeof parsed.wordMotion === "boolean" ? parsed.wordMotion : true,
+      showSpectrum: typeof parsed.showSpectrum === "boolean" ? parsed.showSpectrum : true,
+      showTranslation:
+        typeof parsed.showTranslation === "boolean" ? parsed.showTranslation : true,
+      showRomaji: typeof parsed.showRomaji === "boolean" ? parsed.showRomaji : false,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+function formatTimePadded(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) return "00:00";
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+}
+
+function ImmersiveTimeline({
+  isPlaying,
+  active,
+  showSpectrum,
   qualityLevel,
   qualityLabel,
   isTrial,
 }: {
+  isPlaying: boolean;
+  active: boolean;
+  showSpectrum: boolean;
   qualityLevel: QualityLevel | null;
   qualityLabel: string | null;
   isTrial: boolean;
 }) {
   const progress = usePlayerStore((s) => s.progress);
+  const [scrubSecs, setScrubSecs] = useState<number | null>(null);
   const maxSecs = Math.max(progress.duration_secs, 1);
-  const badgeStyle = qualityLevel
-    ? getQualityMeta(qualityLevel).badgeClass
-    : "bg-white/75 text-zinc-700 border-white/80";
+  const activeSecs = scrubSecs ?? progress.position_secs;
+  const dotClass = qualityLevel ? getQualityMeta(qualityLevel).dotClass : "bg-white/60";
 
   return (
-    <div className="w-full space-y-1">
-      <CapsuleSlider
-        value={progress.position_secs}
-        max={maxSecs}
-        onChange={(val) => void api.seek(val)}
-        variant="progress"
-        accent="blue"
-      />
-      <div className="flex items-center justify-between text-[11px] text-zinc-600">
-        <span className="font-mono-num">
-          {formatTime(progress.position_secs)}
+    <div className="w-full space-y-0.5">
+      {showSpectrum ? (
+        <SpectrumProgressBar
+          value={progress.position_secs}
+          max={maxSecs}
+          isPlaying={isPlaying}
+          active={active}
+          onPreview={setScrubSecs}
+          onCommit={(val) => void api.seek(val)}
+        />
+      ) : (
+        <ImmersiveSlider
+          value={progress.position_secs}
+          max={maxSecs}
+          onChange={() => {}}
+          onPreview={setScrubSecs}
+          onCommit={(val) => void api.seek(val)}
+          ariaLabel="播放进度"
+          size="progress"
+        />
+      )}
+      <div
+        className="grid grid-cols-[minmax(44px,1fr)_auto_minmax(44px,1fr)] items-center gap-2 text-[11px]"
+        style={{ color: "var(--np-muted)" }}
+      >
+        <span className="font-mono-num justify-self-start opacity-85">
+          {formatTimePadded(activeSecs)}
         </span>
-        {qualityLabel && (
+
+        {qualityLabel ? (
           <span
-            className={`font-mono-num inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold backdrop-blur-md ${badgeStyle}`}
+            className="font-mono-num inline-flex max-w-[220px] items-center gap-1.5 truncate text-[10px] font-medium opacity-80"
+            style={{ color: "var(--np-muted)" }}
           >
-            {qualityLabel}
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
+            <span className="truncate">{qualityLabel}</span>
             {isTrial && (
-              <span className="rounded bg-amber-100 px-1 text-amber-700">
-                试听
-              </span>
+              <span className="rounded bg-amber-400/20 px-1 text-amber-200">试听</span>
             )}
           </span>
+        ) : (
+          <span />
         )}
-        <span className="font-mono-num">
-          {formatTime(progress.duration_secs)}
+
+        <span className="font-mono-num justify-self-end opacity-85">
+          {formatTimePadded(progress.duration_secs)}
         </span>
       </div>
     </div>
   );
 }
 
-interface LyricPaneProps {
-  songId: number;
-}
-
-function LyricPane({ songId }: LyricPaneProps) {
-  const positionSecs = usePlayerStore((s) => s.progress.position_secs);
-  const [lyric, setLyric] = useState<LyricData | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [showTranslation, setShowTranslation] = useState(true);
-  const [showRomaji, setShowRomaji] = useState(false);
-
-  const containerRef = useRef<HTMLDivElement>(null);
-  const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const userScrollingUntilRef = useRef<number>(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setLyric(null);
-    lineRefs.current = [];
-
-    api
-      .getSongLyric(songId)
-      .then((data) => {
-        if (!cancelled) {
-          setLyric(data);
-          setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLyric({
-            song_id: songId,
-            lines: [],
-            has_translation: false,
-            has_romaji: false,
-            instrumental: true,
-          });
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [songId]);
-
-  const activeIndex = useMemo(() => {
-    if (!lyric || lyric.lines.length === 0) return -1;
-    let idx = -1;
-    for (let i = 0; i < lyric.lines.length; i++) {
-      if (lyric.lines[i].time_secs <= positionSecs + 0.15) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    return idx;
-  }, [lyric, positionSecs]);
-
-  // 严格仅滚动内层歌词容器，绝不触发外层 fixed 容器滚动遮挡顶部按钮
-  useEffect(() => {
-    if (activeIndex < 0) return;
-    if (Date.now() < userScrollingUntilRef.current) return;
-    const container = containerRef.current;
-    const el = lineRefs.current[activeIndex];
-    if (container && el) {
-      const targetTop = Math.max(
-        0,
-        el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2
-      );
-      container.scrollTo({ top: targetTop, behavior: "smooth" });
-    }
-  }, [activeIndex]);
-
-  const handleUserScroll = () => {
-    userScrollingUntilRef.current = Date.now() + 4000;
-  };
-
-  if (loading) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-zinc-500">
-        正在加载歌词...
-      </div>
-    );
-  }
-
-  if (!lyric || lyric.instrumental || lyric.lines.length === 0) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-zinc-500">
-        <Music2 className="h-8 w-8 opacity-45" />
-        <p className="text-sm">纯音乐或暂无歌词，请静心欣赏</p>
-      </div>
-    );
-  }
+function ImmersiveQueuePanel() {
+  const queue = usePlayerStore((s) => s.snapshot.queue);
+  const currentIndex = usePlayerStore((s) => s.snapshot.current_index);
+  const isPlaying = usePlayerStore((s) => s.snapshot.status === "playing");
 
   return (
-    <div className="relative flex h-full flex-col">
-      <div
-        ref={containerRef}
-        onWheel={handleUserScroll}
-        onTouchMove={handleUserScroll}
-        className="lyric-fade-mask relative flex-1 space-y-4 overflow-y-auto px-4 py-36 text-center"
-      >
-        {lyric.lines.map((line, idx) => {
-          const isActive = idx === activeIndex;
-          return (
-            <button
-              key={`${line.time_secs}-${idx}`}
-              ref={(el) => {
-                lineRefs.current[idx] = el;
-              }}
-              type="button"
-              onClick={() => void api.seek(line.time_secs)}
-              className={`block w-full rounded-2xl px-4 py-2 text-center transition-all duration-300 hover:bg-white/40 ${
-                isActive
-                  ? "scale-[1.03] text-[#18181B]"
-                  : "text-zinc-600/65 hover:text-zinc-800"
-              }`}
-            >
-              <div
-                className={`leading-relaxed ${
-                  isActive ? "text-[22px] font-bold" : "text-base font-medium"
-                }`}
-              >
-                {line.text}
-              </div>
-              {showRomaji && line.romaji && (
-                <div className="mt-1 text-xs text-zinc-500">{line.romaji}</div>
-              )}
-              {showTranslation && line.translation && (
-                <div
-                  className={`mt-1 text-sm ${
-                    isActive ? "text-zinc-700" : "text-zinc-500/80"
-                  }`}
-                >
-                  {line.translation}
-                </div>
-              )}
-            </button>
-          );
-        })}
+    <div className="flex h-full min-h-0 flex-col px-2">
+      <div className="mb-3 flex shrink-0 items-center justify-between px-3">
+        <div>
+          <h2 className="text-lg font-bold tracking-tight" style={{ color: "var(--np-fg)" }}>
+            播放队列
+          </h2>
+          <p className="mt-0.5 text-xs" style={{ color: "var(--np-muted)" }}>
+            共 {queue.length} 首歌曲 · 点击即可切换播放
+          </p>
+        </div>
+        {queue.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void api.clearQueue()}
+            className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium opacity-75 transition hover:opacity-100 active:scale-95"
+            style={{ color: "var(--np-fg)" }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            清空
+          </button>
+        )}
       </div>
 
-      {(lyric.has_translation || lyric.has_romaji) && (
-        <div className="absolute right-4 bottom-4 flex items-center gap-1.5">
-          {lyric.has_translation && (
-            <button
-              type="button"
-              onClick={() => setShowTranslation((v) => !v)}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition active:scale-95 ${
-                showTranslation
-                  ? "bg-[#18181B] text-white shadow-sm"
-                  : "liquid-glass-pill text-zinc-700 hover:text-[#18181B]"
-              }`}
-            >
-              译
-            </button>
-          )}
-          {lyric.has_romaji && (
-            <button
-              type="button"
-              onClick={() => setShowRomaji((v) => !v)}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition active:scale-95 ${
-                showRomaji
-                  ? "bg-[#18181B] text-white shadow-sm"
-                  : "liquid-glass-pill text-zinc-700 hover:text-[#18181B]"
-              }`}
-            >
-              音
-            </button>
-          )}
-        </div>
-      )}
+      <div className="np-lyric-mask min-h-0 flex-1 overflow-y-auto px-1 pb-12">
+        {queue.length === 0 ? (
+          <div
+            className="flex h-full flex-col items-center justify-center gap-2 text-sm"
+            style={{ color: "var(--np-muted)" }}
+          >
+            <NcmQueueIcon className="h-8 w-8 opacity-45" />
+            <span>播放队列为空</span>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {queue.map((item, idx) => {
+              const active = idx === currentIndex;
+              return (
+                <div
+                  key={`${item.id}-${idx}`}
+                  onClick={() => void api.playPlaylist(queue, idx)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "var(--np-hover)",
+                          borderColor: "var(--np-border)",
+                        }
+                      : undefined
+                  }
+                  className={`group flex cursor-pointer items-center gap-3 rounded-2xl border border-transparent px-3 py-2.5 transition ${
+                    active ? "" : "hover:bg-white/[0.08]"
+                  }`}
+                >
+                  <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-white/10">
+                    <CoverImage
+                      src={item.cover_url}
+                      size={96}
+                      alt={item.name}
+                      className="h-full w-full object-cover"
+                      placeholderClassName="h-full w-full"
+                    />
+                    {active && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/40">
+                        <EqualizerBars playing={isPlaying} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate text-sm font-semibold"
+                      style={{ color: "var(--np-fg)", opacity: active ? 1 : 0.9 }}
+                    >
+                      {item.name}
+                    </div>
+                    <div
+                      className="mt-0.5 truncate text-xs"
+                      style={{ color: "var(--np-muted)" }}
+                    >
+                      {item.artists.join(" / ")}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void api.removeQueueItem(idx);
+                    }}
+                    title="从队列移除"
+                    className="p-1.5 opacity-0 transition hover:opacity-100 group-hover:opacity-75"
+                    style={{ color: "var(--np-muted)" }}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -270,30 +310,511 @@ export function NowPlayingView() {
   const openArtist = useLibraryStore((s) => s.openArtist);
   const openAlbum = useLibraryStore((s) => s.openAlbum);
 
-  const [rightTab, setRightTab] = useState<"lyric" | "comment">("lyric");
-  const [palette, setPalette] = useState<LuminousPalette>({
-    primaryTint: "rgba(253, 226, 232, 0.78)",
-    secondaryTint: "rgba(219, 234, 254, 0.72)",
-    accentHalo: "rgba(255, 241, 242, 0.85)",
+  const [prefs, setPrefs] = useState<NowPlayingPrefs>(loadPrefs);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [volumeAdjusting, setVolumeAdjusting] = useState(false);
+  const [lyricMeta, setLyricMeta] = useState({
+    hasTranslation: false,
+    hasRomaji: false,
+    hasWordTiming: false,
   });
 
-  const track = snapshot.current_track;
-  const isPlaying = snapshot.status === "playing";
-  const aq = snapshot.actual_quality;
-  const isLiked = track ? likedIds.has(track.id) : false;
+  // 渲染生命周期管理，支持完整丝滑退场与共享封面飞行
+  const [rendered, setRendered] = useState(detailOpen);
+  const [isClosing, setIsClosing] = useState(false);
 
+  const pageRef = useRef<HTMLDivElement>(null);
+  const backdropWrapRef = useRef<HTMLDivElement>(null);
+  const topBarRef = useRef<HTMLDivElement>(null);
+  const leftMetaRef = useRef<HTMLDivElement>(null);
+  const rightPaneRef = useRef<HTMLDivElement>(null);
+  const bottomToolbarRef = useRef<HTMLDivElement>(null);
+  const coverTargetRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+
+  const activeAnimsRef = useRef<Animation[]>([]);
+  const flightNodeRef = useRef<HTMLDivElement | null>(null);
+  const hiddenElsRef = useRef<HTMLElement[]>([]);
+  const lastTrackRef = useRef(snapshot.current_track);
+  const prevRenderedTrackIdRef = useRef<number | null>(null);
+
+  if (snapshot.current_track) {
+    lastTrackRef.current = snapshot.current_track;
+  }
+  const track = snapshot.current_track ?? lastTrackRef.current;
+
+  // 切歌时提前预热 540px 高清封面与深色主题色板，展开播放页时零延迟命中缓存
+  useEffect(() => {
+    const coverUrl = snapshot.current_track?.cover_url;
+    if (!coverUrl) return;
+    prefetchCovers([coverUrl], 540);
+    if (!getCachedImmersiveTheme(coverUrl)) {
+      void extractImmersiveTheme(coverUrl);
+    }
+  }, [snapshot.current_track?.cover_url]);
+
+  const [theme, setTheme] = useState<ImmersiveTheme>(() =>
+    track?.cover_url
+      ? getCachedImmersiveTheme(track.cover_url) ?? DEFAULT_IMMERSIVE_THEME
+      : DEFAULT_IMMERSIVE_THEME
+  );
+
+  const updatePref = useCallback(
+    <K extends keyof NowPlayingPrefs>(key: K, value: NowPlayingPrefs[K]) => {
+      setPrefs((prev) => {
+        const next = { ...prev, [key]: value };
+        try {
+          localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  // 提取封面深色自适应配色与 5 色流体色板
   useEffect(() => {
     if (!track?.cover_url) return;
     let active = true;
-    void extractLuminousPalette(track.cover_url).then((p) => {
-      if (active) setPalette(p);
+    const cached = getCachedImmersiveTheme(track.cover_url);
+    if (cached) {
+      setTheme(cached);
+      return;
+    }
+    void extractImmersiveTheme(track.cover_url).then((next) => {
+      if (active) setTheme(next);
     });
     return () => {
       active = false;
     };
   }, [track?.cover_url]);
 
-  if (!detailOpen || !track) return null;
+  // 点击外部关闭设置浮层
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    return () => window.removeEventListener("mousedown", onMouseDown);
+  }, [settingsOpen]);
+
+  // Esc 快捷键：先关设置浮层，再平滑收起播放页
+  useEffect(() => {
+    if (!rendered || isClosing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === "TEXTAREA" || target?.tagName === "INPUT") {
+        target.blur();
+        return;
+      }
+      e.preventDefault();
+      if (settingsOpen) {
+        setSettingsOpen(false);
+      } else {
+        setDetailOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [rendered, isClosing, settingsOpen, setDetailOpen]);
+
+  const cleanupTransition = useCallback(() => {
+    for (const anim of activeAnimsRef.current) {
+      try {
+        anim.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    activeAnimsRef.current = [];
+    if (flightNodeRef.current) {
+      flightNodeRef.current.remove();
+      flightNodeRef.current = null;
+    }
+    for (const el of hiddenElsRef.current) {
+      el.style.visibility = "";
+    }
+    hiddenElsRef.current = [];
+  }, []);
+
+  const resolveDecodedCoverSrc = useCallback(
+    (
+      primaryContainer: HTMLElement | null,
+      fallbackContainer: HTMLElement | null,
+      rawUrl: string
+    ): string => {
+      const readLoadedImg = (el: HTMLElement | null): string | null => {
+        const img = el?.querySelector<HTMLImageElement>("img");
+        if (img && img.complete && img.naturalWidth > 0) {
+          return img.currentSrc || img.src || null;
+        }
+        return null;
+      };
+      return (
+        readLoadedImg(primaryContainer) ||
+        getCachedCoverUrl(rawUrl, 540) ||
+        readLoadedImg(fallbackContainer) ||
+        getCachedCoverUrl(rawUrl, 128) ||
+        coverThumb(rawUrl, 128)
+      );
+    },
+    []
+  );
+
+  // 共享封面飞行（FLIP）：始终以大封面尺寸建层并向下缩放，保证锐度与圆角平滑过渡
+  const spawnCoverFlight = useCallback(
+    (
+      largeRect: DOMRect,
+      smallRect: DOMRect,
+      largeRadius: string,
+      direction: "open" | "close",
+      duration: number,
+      easing: string,
+      coverSrc: string,
+      elementsToHide: Array<HTMLElement | null>
+    ): Animation | null => {
+      if (largeRect.width <= 0 || smallRect.width <= 0 || !coverSrc) return null;
+
+      for (const el of elementsToHide) {
+        if (el) {
+          el.style.visibility = "hidden";
+          hiddenElsRef.current.push(el);
+        }
+      }
+
+      const node = document.createElement("div");
+      Object.assign(node.style, {
+        position: "fixed",
+        left: `${largeRect.left}px`,
+        top: `${largeRect.top}px`,
+        width: `${largeRect.width}px`,
+        height: `${largeRect.height}px`,
+        zIndex: "75",
+        overflow: "hidden",
+        pointerEvents: "none",
+        transformOrigin: "top left",
+        backgroundImage: `url(${JSON.stringify(coverSrc)})`,
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+        boxShadow: "0 24px 56px rgba(0, 0, 0, 0.42)",
+        willChange: "transform, border-radius",
+      });
+
+      const img = document.createElement("img");
+      img.src = coverSrc;
+      img.alt = "";
+      img.decoding = "sync";
+      img.referrerPolicy = "no-referrer";
+      Object.assign(img.style, {
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        display: "block",
+      });
+      node.appendChild(img);
+      document.body.appendChild(node);
+      flightNodeRef.current = node;
+
+      const dx = smallRect.left - largeRect.left;
+      const dy = smallRect.top - largeRect.top;
+      const sx = smallRect.width / largeRect.width;
+      const sy = smallRect.height / largeRect.height;
+      const circleRadius = `${(largeRect.width / 2).toFixed(1)}px`;
+
+      const smallFrame = {
+        transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`,
+        borderRadius: circleRadius,
+      };
+      const largeFrame = {
+        transform: "translate3d(0, 0, 0) scale(1, 1)",
+        borderRadius: largeRadius,
+      };
+
+      const anim = node.animate(
+        direction === "open" ? [smallFrame, largeFrame] : [largeFrame, smallFrame],
+        {
+          duration,
+          easing,
+          fill: "both",
+        }
+      );
+      activeAnimsRef.current.push(anim);
+      return anim;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (detailOpen && track) {
+      setRendered(true);
+      setIsClosing(false);
+    } else if (!detailOpen && rendered) {
+      setSettingsOpen(false);
+      setIsClosing(true);
+    }
+  }, [detailOpen, track, rendered]);
+
+  useEffect(() => {
+    if (rendered && !isClosing && track) {
+      prevRenderedTrackIdRef.current = track.id;
+    }
+  }, [rendered, isClosing, track?.id]);
+
+  // 入场动画
+  useLayoutEffect(() => {
+    if (!rendered || isClosing || !track) return;
+    cleanupTransition();
+    prevRenderedTrackIdRef.current = track.id;
+
+    const pageEl = pageRef.current;
+    if (!pageEl) return;
+
+    // 恢复可能被上一次中途打断的关闭流程锁定的行内样式
+    pageEl.style.opacity = "";
+    pageEl.style.visibility = "";
+    pageEl.style.pointerEvents = "";
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      const a = pageEl.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 180,
+        easing: "ease-out",
+      });
+      activeAnimsRef.current.push(a);
+      return;
+    }
+
+    const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+    const sourceEl = document.querySelector<HTMLElement>('[data-player-bar-cover="true"]');
+    const targetEl = coverTargetRef.current;
+
+    if (backdropWrapRef.current) {
+      activeAnimsRef.current.push(
+        backdropWrapRef.current.animate(
+          [
+            { opacity: 0, transform: "scale(1.04)" },
+            { opacity: 1, transform: "scale(1)" },
+          ],
+          { duration: 360, easing: ease, fill: "both" }
+        )
+      );
+    }
+
+    if (topBarRef.current) {
+      activeAnimsRef.current.push(
+        topBarRef.current.animate(
+          [
+            { opacity: 0, transform: "translate3d(0, -10px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 340, delay: 70, easing: ease, fill: "both" }
+        )
+      );
+    }
+
+    if (leftMetaRef.current) {
+      activeAnimsRef.current.push(
+        leftMetaRef.current.animate(
+          [
+            { opacity: 0, transform: "translate3d(0, 18px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 400, delay: 80, easing: ease, fill: "both" }
+        )
+      );
+    }
+
+    if (rightPaneRef.current) {
+      activeAnimsRef.current.push(
+        rightPaneRef.current.animate(
+          [
+            { opacity: 0, transform: "translate3d(0, 24px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 440, delay: 110, easing: ease, fill: "both" }
+        )
+      );
+    }
+
+    if (bottomToolbarRef.current) {
+      activeAnimsRef.current.push(
+        bottomToolbarRef.current.animate(
+          [
+            { opacity: 0, transform: "translate3d(0, 10px, 0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 360, delay: 140, easing: ease, fill: "both" }
+        )
+      );
+    }
+
+    let flightAnim: Animation | null = null;
+    if (sourceEl && targetEl && track.cover_url) {
+      const smallRect = sourceEl.getBoundingClientRect();
+      const largeRect = targetEl.getBoundingClientRect();
+      const largeRadius =
+        prefs.artworkStyle === "vinyl"
+          ? `${(largeRect.width / 2).toFixed(1)}px`
+          : "22px";
+      const decodedSrc = resolveDecodedCoverSrc(targetEl, sourceEl, track.cover_url);
+      flightAnim = spawnCoverFlight(
+        largeRect,
+        smallRect,
+        largeRadius,
+        "open",
+        440,
+        ease,
+        decodedSrc,
+        [sourceEl, targetEl]
+      );
+    }
+
+    const donePromise = flightAnim?.finished ?? Promise.resolve();
+    void donePromise.then(
+      () => {
+        for (const el of hiddenElsRef.current) {
+          el.style.visibility = "";
+        }
+        hiddenElsRef.current = [];
+        if (flightNodeRef.current) {
+          flightNodeRef.current.remove();
+          flightNodeRef.current = null;
+        }
+      },
+      () => {}
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rendered, isClosing]);
+
+  // 退场动画：封面飞回底栏，整页柔和下沉淡出，结束瞬间同步锁死隐藏根除闪屏
+  useLayoutEffect(() => {
+    if (!rendered || !isClosing) return;
+    cleanupTransition();
+
+    const pageEl = pageRef.current;
+    if (!pageEl) {
+      setRendered(false);
+      setIsClosing(false);
+      return;
+    }
+
+    let aborted = false;
+    const finishExitCleanly = () => {
+      if (aborted) return;
+      // 关键：在取消任何 WAAPI 动画与等待 React 卸载之前，同步锁死页面不可见，彻底消除退出末帧闪回 opacity: 1
+      pageEl.style.opacity = "0";
+      pageEl.style.visibility = "hidden";
+      pageEl.style.pointerEvents = "none";
+
+      // 先恢复底栏封面可见（此时仍在飞行节点正下方），再移除飞行节点，实现 0 帧无缝交接
+      for (const el of hiddenElsRef.current) {
+        if (el !== coverTargetRef.current) {
+          el.style.visibility = "";
+        }
+      }
+      if (flightNodeRef.current) {
+        flightNodeRef.current.remove();
+        flightNodeRef.current = null;
+      }
+      hiddenElsRef.current = [];
+
+      for (const anim of activeAnimsRef.current) {
+        try {
+          anim.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      activeAnimsRef.current = [];
+      setRendered(false);
+      setIsClosing(false);
+    };
+
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      const a = pageEl.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: 160,
+        easing: "ease-in",
+        fill: "both",
+      });
+      activeAnimsRef.current.push(a);
+      void a.finished.then(finishExitCleanly, () => {});
+      return () => {
+        aborted = true;
+      };
+    }
+
+    const duration = 340;
+    const ease = "cubic-bezier(0.32, 0.72, 0, 1)";
+    const sourceEl = document.querySelector<HTMLElement>('[data-player-bar-cover="true"]');
+    const targetEl = coverTargetRef.current;
+
+    let flightAnim: Animation | null = null;
+    if (sourceEl && targetEl && track?.cover_url) {
+      const largeRect = targetEl.getBoundingClientRect();
+      const smallRect = sourceEl.getBoundingClientRect();
+      const largeRadius =
+        prefs.artworkStyle === "vinyl"
+          ? `${(largeRect.width / 2).toFixed(1)}px`
+          : "22px";
+      const decodedSrc = resolveDecodedCoverSrc(targetEl, sourceEl, track.cover_url);
+      flightAnim = spawnCoverFlight(
+        largeRect,
+        smallRect,
+        largeRadius,
+        "close",
+        duration,
+        ease,
+        decodedSrc,
+        [targetEl, sourceEl]
+      );
+    }
+
+    const sinkAnim = pageEl.animate(
+      [
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        { opacity: 0, transform: "translate3d(0, 26px, 0)" },
+      ],
+      { duration, easing: ease, fill: "both" }
+    );
+    activeAnimsRef.current.push(sinkAnim);
+
+    void Promise.all([
+      sinkAnim.finished.catch(() => {}),
+      flightAnim ? flightAnim.finished.catch(() => {}) : Promise.resolve(),
+    ]).then(finishExitCleanly);
+
+    return () => {
+      aborted = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isClosing]);
+
+  useEffect(() => cleanupTransition, [cleanupTransition]);
+
+  // 按需启停 GStreamer 实时频谱分析：仅在播放页打开且开关开启时推送，收起即停零开销
+  useEffect(() => {
+    const activeSpectrum = rendered && !isClosing && prefs.showSpectrum;
+    void api.setSpectrumEnabled(activeSpectrum);
+    return () => {
+      if (activeSpectrum) {
+        void api.setSpectrumEnabled(false);
+      }
+    };
+  }, [rendered, isClosing, prefs.showSpectrum]);
+
+  if (!rendered || !track) return null;
+
+  const isPlaying = snapshot.status === "playing";
+  const aq = snapshot.actual_quality;
+  const isLiked = likedIds.has(track.id);
+  const pureCover = prefs.rightPanel === "none";
 
   const cycleMode = () => {
     const order: PlayMode[] = ["sequence", "repeat_one", "shuffle"];
@@ -303,7 +824,7 @@ export function NowPlayingView() {
 
   const handleArtistClick = (artist: string, idx: number) => {
     setDetailOpen(false);
-    const artistId = track?.artist_ids?.[idx];
+    const artistId = track.artist_ids?.[idx];
     if (artistId && artistId > 0) {
       void openArtist(artistId);
     } else {
@@ -312,7 +833,7 @@ export function NowPlayingView() {
   };
 
   const handleAlbumClick = () => {
-    if (!track?.album) return;
+    if (!track.album) return;
     setDetailOpen(false);
     if (track.album_id && track.album_id > 0) {
       void openAlbum(track.album_id);
@@ -321,226 +842,727 @@ export function NowPlayingView() {
     }
   };
 
+  const toggleRightPanel = (panel: Exclude<RightPanelMode, "none">) => {
+    updatePref("rightPanel", prefs.rightPanel === panel ? "none" : panel);
+  };
+
   const qualityLabel = aq
-    ? `${getQualityMeta(aq.level).label} · ${aq.format.toUpperCase()}${
-        aq.bitrate_kbps > 0 ? ` · ${aq.bitrate_kbps} kbps` : ""
-      }${aq.sample_rate_hz ? ` · ${(aq.sample_rate_hz / 1000).toFixed(1)}kHz` : ""}`
+    ? `${getQualityMeta(aq.level).label}${
+        aq.format ? ` · ${aq.format.toUpperCase()}` : ""
+      }${aq.bitrate_kbps > 0 ? ` · ${aq.bitrate_kbps}k` : ""}`
     : null;
 
   return (
-    <div className="animate-sheet-up fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#F5F7FC] text-[#18181B]">
-      {/* 专辑封面大半径高饱和柔化底图 + 浅白柔光蒙版 */}
-      {track.cover_url && (
-        <CoverImage
-          src={track.cover_url}
-          size={64}
-          alt=""
-          ariaHidden
-          className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-45 blur-[64px] saturate-[1.7] brightness-[1.08]"
-        />
-      )}
-      <div className="pointer-events-none absolute inset-0 bg-white/36" />
-
-      <div
-        style={{ backgroundColor: palette.primaryTint }}
-        className="animate-orb-a pointer-events-none absolute -top-28 -left-24 h-[480px] w-[480px] rounded-full opacity-50 blur-3xl"
-      />
-      <div
-        style={{ backgroundColor: palette.secondaryTint }}
-        className="animate-orb-b pointer-events-none absolute -right-24 -bottom-24 h-[520px] w-[520px] rounded-full opacity-50 blur-3xl"
-      />
-
-      {/* 固定顶部栏 */}
-      <div className="relative z-30 flex h-16 shrink-0 items-center justify-between px-7">
-        <button
-          type="button"
-          onClick={() => setDetailOpen(false)}
-          className="liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-[#18181B] transition hover:bg-white/75 active:scale-95"
-        >
-          <ChevronDown className="h-4 w-4" />
-          收起
-        </button>
-
-        <QualityMenu
-          value={snapshot.preferred_quality}
-          onChange={(level) => void api.setQuality(level)}
-          placement="down"
-          glass
+    <div
+      ref={pageRef}
+      style={theme.cssVars as CSSProperties}
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden select-none"
+    >
+      {/* 动态 5 色流体 / 模糊氛围背景 */}
+      <div ref={backdropWrapRef} className="pointer-events-none absolute inset-0">
+        <FluidBackdrop
+          mode={prefs.backdropMode}
+          coverUrl={track.cover_url}
+          theme={theme}
+          active={rendered && !isClosing}
         />
       </div>
 
-      {/* 主体左右分栏 */}
-      <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-6xl flex-1 items-center gap-12 px-10 pb-8">
-        {/* 左半区：黑胶唱片机 + 信息 + 播控 */}
-        <div className="flex w-[390px] shrink-0 flex-col items-center">
-          <VinylTurntable
-            trackId={track.id}
-            coverUrl={track.cover_url}
-            trackName={track.name}
-            isPlaying={isPlaying}
-            onTogglePlay={() => void api.togglePause()}
+      {/* 顶部沉浸栏：居中极简收起把手 + 右上角无框音质与外观设置 */}
+      <div
+        ref={topBarRef}
+        className="relative z-30 flex h-14 shrink-0 items-center justify-between px-6 sm:px-8"
+      >
+        <div className="min-w-0 flex-1" />
+
+        {/* 居中 Apple Music 风格胶囊收起把手 */}
+        <button
+          type="button"
+          onClick={() => setDetailOpen(false)}
+          title="收起播放页 (Esc)"
+          aria-label="收起播放页"
+          className="group flex h-9 w-20 shrink-0 items-center justify-center transition active:scale-95"
+        >
+          <span
+            className="h-1.5 w-12 rounded-full transition-all duration-200 group-hover:w-14"
+            style={{ backgroundColor: "var(--np-grip)" }}
+          />
+        </button>
+
+        {/* 右上角：无框音质切换 + 无框外观设置图标 */}
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-3.5">
+          <QualityMenu
+            value={snapshot.preferred_quality}
+            onChange={(level) => void api.setQuality(level)}
+            placement="down"
+            variant="immersive"
           />
 
-          <div className="mb-3.5 w-full text-center">
-            <div className="flex items-center justify-center gap-2">
-              <h1 className="truncate text-xl font-bold tracking-tight text-[#18181B]">
-                {track.name}
-              </h1>
-              <button
-                type="button"
-                onClick={() => void toggleLike(track.id)}
-                title={isLiked ? "取消喜欢" : "喜欢"}
-                className={`shrink-0 rounded-full p-1 transition active:scale-90 ${
-                  isLiked
-                    ? "text-[#F43F5E] hover:bg-white/60"
-                    : "text-zinc-500 hover:text-[#F43F5E]"
-                }`}
-              >
-                <Heart className={`h-4 w-4 ${isLiked ? "fill-current" : ""}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => openCollectModal([track])}
-                title="收藏到歌单"
-                className="shrink-0 rounded-full p-1 text-zinc-500 transition hover:bg-white/60 hover:text-[#2563EB] active:scale-90"
-              >
-                <FolderPlus className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-1 text-xs text-zinc-600">
-              {track.artists.map((artist, i) => (
-                <span key={`${artist}-${i}`} className="inline-flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => handleArtistClick(artist, i)}
-                    className="hover:text-[#2563EB] hover:underline"
-                  >
-                    {artist}
-                  </button>
-                  {i < track.artists.length - 1 && <span className="mx-1">/</span>}
-                </span>
-              ))}
-              {track.album && (
-                <>
-                  <span className="mx-1">·</span>
-                  <button
-                    type="button"
-                    onClick={handleAlbumClick}
-                    className="max-w-[160px] truncate hover:text-[#2563EB] hover:underline"
-                  >
-                    {track.album}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          <DetailProgressSlider
-            qualityLevel={aq?.level ?? null}
-            qualityLabel={qualityLabel}
-            isTrial={Boolean(aq?.is_trial)}
-          />
-
-          <div className="mt-5 flex w-full items-center justify-between px-2">
+          <div ref={settingsRef} className="relative">
             <button
               type="button"
-              onClick={cycleMode}
-              title="切换播放模式"
-              className="text-zinc-600 transition hover:text-[#18181B] active:scale-90"
+              onClick={() => setSettingsOpen((v) => !v)}
+              title="外观与动效设置"
+              aria-label="外观与动效设置"
+              aria-expanded={settingsOpen}
+              style={{
+                color: settingsOpen ? "var(--np-fg)" : "var(--np-muted)",
+              }}
+              className="flex h-8 w-8 items-center justify-center transition hover:opacity-100 active:scale-90"
             >
-              {snapshot.play_mode === "repeat_one" ? (
-                <Repeat1 className="h-4 w-4 text-[#2563EB]" />
-              ) : snapshot.play_mode === "shuffle" ? (
-                <Shuffle className="h-4 w-4 text-[#2563EB]" />
-              ) : (
-                <Repeat className="h-4 w-4" />
-              )}
+              <SlidersHorizontal className="h-[18px] w-[18px]" strokeWidth={1.75} />
             </button>
 
-            <div className="flex items-center gap-5">
-              <button
-                type="button"
-                onClick={() => void api.prev()}
-                className="text-[#18181B] transition hover:text-[#2563EB] active:scale-90"
-              >
-                <SkipBack className="h-5 w-5 fill-current" />
-              </button>
+            {settingsOpen && (
+              <div className="np-popover animate-popover-in absolute top-full right-0 z-50 mt-2.5 w-72 rounded-2xl p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <span
+                    className="text-xs font-bold tracking-wide"
+                    style={{ color: "var(--np-fg)" }}
+                  >
+                    播放页外观
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(false)}
+                    className="p-1 opacity-75 transition hover:opacity-100"
+                    style={{ color: "var(--np-muted)" }}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
 
+                <div className="space-y-3.5 text-xs">
+                  <div>
+                    <div className="mb-1.5 font-medium" style={{ color: "var(--np-muted)" }}>
+                      封面样式
+                    </div>
+                    <div
+                      className="grid grid-cols-2 gap-1 rounded-xl p-1"
+                      style={{ backgroundColor: "var(--np-inset)" }}
+                    >
+                      {(
+                        [
+                          ["cover", "大圆角封面"],
+                          ["vinyl", "黑胶唱片"],
+                        ] as const
+                      ).map(([val, label]) => {
+                        const selected = prefs.artworkStyle === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => updatePref("artworkStyle", val)}
+                            style={
+                              selected
+                                ? {
+                                    backgroundColor: "var(--np-selected)",
+                                    color: "var(--np-selected-ink)",
+                                  }
+                                : { color: "var(--np-muted)" }
+                            }
+                            className="rounded-lg py-1.5 font-semibold transition"
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 font-medium" style={{ color: "var(--np-muted)" }}>
+                      动态背景
+                    </div>
+                    <div
+                      className="grid grid-cols-3 gap-1 rounded-xl p-1"
+                      style={{ backgroundColor: "var(--np-inset)" }}
+                    >
+                      {(
+                        [
+                          ["fluid", "动态流体"],
+                          ["fluid-static", "静态流体"],
+                          ["blur", "模糊封面"],
+                        ] as const
+                      ).map(([val, label]) => {
+                        const selected = prefs.backdropMode === val;
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => updatePref("backdropMode", val)}
+                            style={
+                              selected
+                                ? {
+                                    backgroundColor: "var(--np-selected)",
+                                    color: "var(--np-selected-ink)",
+                                  }
+                                : { color: "var(--np-muted)" }
+                            }
+                            className="rounded-lg py-1.5 text-[11px] font-semibold transition"
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div
+                    className="space-y-2.5 border-t pt-3"
+                    style={{ borderColor: "var(--np-border)" }}
+                  >
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium" style={{ color: "var(--np-fg)" }}>
+                          歌词景深模糊
+                        </div>
+                        <div className="text-[10px]" style={{ color: "var(--np-muted)" }}>
+                          非当前句按距离渐隐虚化
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={prefs.lyricBlur}
+                        onClick={() => updatePref("lyricBlur", !prefs.lyricBlur)}
+                        style={{
+                          backgroundColor: prefs.lyricBlur
+                            ? "var(--np-selected)"
+                            : "var(--np-track)",
+                        }}
+                        className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                      >
+                        <span
+                          style={{
+                            backgroundColor: prefs.lyricBlur
+                              ? "var(--np-selected-ink)"
+                              : "var(--np-fg)",
+                            transform: prefs.lyricBlur ? "translateX(16px)" : "translateX(2px)",
+                          }}
+                          className="block h-4 w-4 rounded-full shadow transition-transform"
+                        />
+                      </button>
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium" style={{ color: "var(--np-fg)" }}>
+                          逐字扫光动效
+                        </div>
+                        <div className="text-[10px]" style={{ color: "var(--np-muted)" }}>
+                          {lyricMeta.hasWordTiming
+                            ? "当前曲目支持官方逐字时间戳"
+                            : "当前曲目为逐行歌词，有逐字时自动启用"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={prefs.wordMotion}
+                        onClick={() => updatePref("wordMotion", !prefs.wordMotion)}
+                        style={{
+                          backgroundColor: prefs.wordMotion
+                            ? "var(--np-selected)"
+                            : "var(--np-track)",
+                        }}
+                        className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                      >
+                        <span
+                          style={{
+                            backgroundColor: prefs.wordMotion
+                              ? "var(--np-selected-ink)"
+                              : "var(--np-fg)",
+                            transform: prefs.wordMotion ? "translateX(16px)" : "translateX(2px)",
+                          }}
+                          className="block h-4 w-4 rounded-full shadow transition-transform"
+                        />
+                      </button>
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium" style={{ color: "var(--np-fg)" }}>
+                          实时频谱音波
+                        </div>
+                        <div className="text-[10px]" style={{ color: "var(--np-muted)" }}>
+                          GStreamer 真实多频段旋律跃动
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={prefs.showSpectrum}
+                        onClick={() => updatePref("showSpectrum", !prefs.showSpectrum)}
+                        style={{
+                          backgroundColor: prefs.showSpectrum
+                            ? "var(--np-selected)"
+                            : "var(--np-track)",
+                        }}
+                        className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                      >
+                        <span
+                          style={{
+                            backgroundColor: prefs.showSpectrum
+                              ? "var(--np-selected-ink)"
+                              : "var(--np-fg)",
+                            transform: prefs.showSpectrum ? "translateX(16px)" : "translateX(2px)",
+                          }}
+                          className="block h-4 w-4 rounded-full shadow transition-transform"
+                        />
+                      </button>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 主体区域：自适应双栏 / 纯封面居中 */}
+      <div
+        className={`relative z-10 mx-auto grid min-h-0 w-full flex-1 items-center px-8 pb-12 sm:px-14 ${
+          pureCover
+            ? "max-w-xl grid-cols-1 justify-items-center"
+            : "max-w-[1360px] grid-cols-1 gap-8 md:grid-cols-[minmax(310px,41fr)_minmax(0,59fr)] md:gap-12 lg:gap-16"
+        }`}
+      >
+        {/* 左半区：大圆角封面 / 深色黑胶 + 曲目信息 + 音波进度条 + 播控 + 弹性音量 */}
+        <div
+          className={`flex w-full flex-col items-center transition-all duration-500 ease-out ${
+            pureCover ? "max-w-[430px]" : "max-w-[390px] justify-self-center"
+          }`}
+        >
+          {/* 封面视觉槽 */}
+          <div className="mb-5 flex w-full items-center justify-center">
+            {prefs.artworkStyle === "vinyl" ? (
+              <VinylTurntable
+                trackId={track.id}
+                coverUrl={track.cover_url}
+                trackName={track.name}
+                isPlaying={isPlaying}
+                onTogglePlay={() => void api.togglePause()}
+                variant="immersive"
+                discRef={coverTargetRef}
+              />
+            ) : (
+              <div
+                ref={coverTargetRef}
+                role="button"
+                tabIndex={0}
+                onClick={() => void api.togglePause()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void api.togglePause();
+                  }
+                }}
+                title={isPlaying ? "暂停播放" : "继续播放"}
+                style={{
+                  transform: isPlaying ? "scale(1)" : "scale(0.93)",
+                  transition:
+                    "transform 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms ease",
+                  boxShadow: isPlaying
+                    ? "0 24px 60px rgba(0, 0, 0, 0.44), 0 4px 16px rgba(0, 0, 0, 0.24)"
+                    : "0 12px 30px rgba(0, 0, 0, 0.32)",
+                  backgroundImage: track.cover_url
+                    ? `url(${JSON.stringify(
+                        getCachedCoverUrl(track.cover_url, 128) ??
+                          coverThumb(track.cover_url, 128)
+                      )})`
+                    : undefined,
+                  backgroundSize: "cover",
+                  backgroundPosition: "center",
+                }}
+                className={`relative aspect-square w-full cursor-pointer overflow-hidden rounded-[22px] bg-white/10 ${
+                  pureCover ? "max-w-[390px]" : "max-w-[356px]"
+                }`}
+              >
+                <div
+                  key={track.id}
+                  className={
+                    prevRenderedTrackIdRef.current !== null &&
+                    prevRenderedTrackIdRef.current !== track.id
+                      ? "animate-cover-swap h-full w-full"
+                      : "h-full w-full"
+                  }
+                >
+                  <CoverImage
+                    src={track.cover_url}
+                    size={540}
+                    alt={track.name}
+                    loading="eager"
+                    decoding="sync"
+                    className="h-full w-full object-cover"
+                    placeholderClassName="h-full w-full"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 曲目元信息 + 动态音波进度条 + 网易云风格无框播控 + 弹性音量 */}
+          <div ref={leftMetaRef} className="w-full space-y-3.5">
+            {/* 左对齐歌名/歌手 + 右侧网易云手机版无外框 喜欢 / 收藏 / 评论 图标 */}
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <h1
+                  className="truncate text-xl font-bold tracking-tight sm:text-[22px]"
+                  style={{ color: "var(--np-fg)" }}
+                >
+                  {track.name}
+                </h1>
+                <div
+                  className="mt-1 flex items-center truncate text-sm font-medium"
+                  style={{ color: "var(--np-muted)" }}
+                >
+                  <div className="truncate">
+                    {track.artists.map((artist, i) => (
+                      <span key={`${artist}-${i}`}>
+                        <button
+                          type="button"
+                          onClick={() => handleArtistClick(artist, i)}
+                          className="transition hover:underline"
+                          style={{ color: "var(--np-muted)" }}
+                        >
+                          {artist}
+                        </button>
+                        {i < track.artists.length - 1 && <span className="mx-1">/</span>}
+                      </span>
+                    ))}
+                    {track.album && (
+                      <>
+                        <span className="mx-1.5 opacity-60">—</span>
+                        <button
+                          type="button"
+                          onClick={handleAlbumClick}
+                          className="transition hover:underline"
+                          style={{ color: "var(--np-muted)" }}
+                        >
+                          {track.album}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => void toggleLike(track.id)}
+                  title={isLiked ? "取消喜欢" : "喜欢"}
+                  aria-label={isLiked ? "取消喜欢" : "喜欢"}
+                  style={{
+                    color: isLiked ? "#FE3A3B" : "var(--np-muted)",
+                  }}
+                  className="transition duration-150 hover:scale-110 hover:opacity-100 active:scale-90"
+                >
+                  <NcmHeartIcon filled={isLiked} className="h-[22px] w-[22px]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCollectModal([track])}
+                  title="收藏到歌单"
+                  aria-label="收藏到歌单"
+                  style={{ color: "var(--np-muted)" }}
+                  className="transition duration-150 hover:scale-110 hover:opacity-100 active:scale-90"
+                >
+                  <NcmCollectIcon className="h-[21px] w-[21px]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => toggleRightPanel("comment")}
+                  title={prefs.rightPanel === "comment" ? "关闭评论" : "查看评论"}
+                  aria-label="查看评论"
+                  style={{
+                    color:
+                      prefs.rightPanel === "comment" ? "var(--np-fg)" : "var(--np-muted)",
+                  }}
+                  className="transition duration-150 hover:scale-110 hover:opacity-100 active:scale-90"
+                >
+                  <NcmCommentIcon className="h-[22px] w-[22px]" />
+                </button>
+              </div>
+            </div>
+
+            {/* 进度条 + GStreamer 实时频谱音波（左：已播时长，右：总时长） */}
+            <ImmersiveTimeline
+              isPlaying={isPlaying}
+              active={rendered && !isClosing}
+              showSpectrum={prefs.showSpectrum}
+              qualityLevel={aq?.level ?? null}
+              qualityLabel={qualityLabel}
+              isTrial={Boolean(aq?.is_trial)}
+            />
+
+            {/* 网易云风格无外框播控栏 */}
+            <div className="flex items-center justify-between pt-1">
               <button
                 type="button"
-                onClick={() => void api.togglePause()}
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-[#18181B] text-white shadow-lg shadow-zinc-900/20 transition hover:bg-zinc-800 active:scale-95"
+                onClick={cycleMode}
+                title="切换播放模式"
+                aria-label="切换播放模式"
+                style={{
+                  color:
+                    snapshot.play_mode === "sequence" ? "var(--np-muted)" : "var(--np-fg)",
+                }}
+                className="flex h-9 w-9 items-center justify-center transition hover:scale-105 hover:opacity-100 active:scale-90"
               >
-                {isPlaying ? (
-                  <Pause className="h-5 w-5 fill-current" />
+                {snapshot.play_mode === "repeat_one" ? (
+                  <NcmLoopOneIcon className="h-[21px] w-[21px]" />
+                ) : snapshot.play_mode === "shuffle" ? (
+                  <NcmShuffleIcon className="h-[21px] w-[21px]" />
                 ) : (
-                  <Play className="h-5 w-5 translate-x-0.5 fill-current" />
+                  <NcmLoopIcon className="h-[21px] w-[21px]" />
                 )}
               </button>
 
+              <div className="flex items-center gap-8">
+                <button
+                  type="button"
+                  onClick={() => void api.prev()}
+                  title="上一首"
+                  aria-label="上一首"
+                  style={{ color: "var(--np-fg)" }}
+                  className="flex h-10 w-10 items-center justify-center opacity-90 transition hover:scale-105 hover:opacity-100 active:scale-90"
+                >
+                  <NcmPrevIcon className="h-6 w-6" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void api.togglePause()}
+                  title={isPlaying ? "暂停" : "播放"}
+                  aria-label={isPlaying ? "暂停" : "播放"}
+                  style={{ color: "var(--np-fg)" }}
+                  className="flex h-12 w-12 items-center justify-center transition hover:scale-105 active:scale-90"
+                >
+                  {isPlaying ? (
+                    <NcmPauseIcon className="h-8 w-8" />
+                  ) : (
+                    <NcmPlayIcon className="h-8 w-8" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void api.next()}
+                  title="下一首"
+                  aria-label="下一首"
+                  style={{ color: "var(--np-fg)" }}
+                  className="flex h-10 w-10 items-center justify-center opacity-90 transition hover:scale-105 hover:opacity-100 active:scale-90"
+                >
+                  <NcmNextIcon className="h-6 w-6" />
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => void api.next()}
-                className="text-[#18181B] transition hover:text-[#2563EB] active:scale-90"
+                onClick={() => toggleRightPanel("queue")}
+                title="播放队列"
+                aria-label="播放队列"
+                style={{
+                  color: prefs.rightPanel === "queue" ? "var(--np-fg)" : "var(--np-muted)",
+                }}
+                className="flex h-9 w-9 items-center justify-center transition hover:scale-105 hover:opacity-100 active:scale-90"
               >
-                <SkipForward className="h-5 w-5 fill-current" />
+                <NcmQueueIcon className="h-[21px] w-[21px]" />
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <Volume2 className="h-4 w-4 text-zinc-600" />
-              <CapsuleSlider
+            {/* 弹性音量条 */}
+            <div className="flex items-center gap-3 pt-0.5">
+              <Volume1
+                className="h-4 w-4 shrink-0"
+                strokeWidth={1.75}
+                style={{
+                  color: volumeAdjusting ? "var(--np-fg)" : "var(--np-muted)",
+                  transform: volumeAdjusting ? "scale(1.22)" : "scale(1)",
+                  transition: volumeAdjusting
+                    ? "transform 220ms cubic-bezier(0.32, 0.41, 0.52, 0.94), color 220ms ease"
+                    : "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease",
+                }}
+              />
+              <ImmersiveSlider
                 value={snapshot.volume}
                 max={100}
                 onChange={(val) => void api.setVolume(Math.round(val))}
-                variant="volume"
-                accent="ink"
-                className="w-16"
+                onAdjustingChange={setVolumeAdjusting}
+                ariaLabel="音量"
+                size="volume"
+                className="flex-1"
+              />
+              <Volume2
+                className="h-4 w-4 shrink-0"
+                strokeWidth={1.75}
+                style={{
+                  color: volumeAdjusting ? "var(--np-fg)" : "var(--np-muted)",
+                  transform: volumeAdjusting ? "scale(1.22)" : "scale(1)",
+                  transition: volumeAdjusting
+                    ? "transform 220ms cubic-bezier(0.32, 0.41, 0.52, 0.94), color 220ms ease"
+                    : "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease",
+                }}
               />
             </div>
           </div>
         </div>
 
-        {/* 右半区：歌词 / 评论切换 */}
-        <div className="flex h-[74vh] min-w-0 flex-1 flex-col">
-          <div className="mb-3 flex shrink-0 justify-center">
-            <div className="liquid-glass-pill inline-flex items-center gap-1 rounded-full p-1">
-              <button
-                type="button"
-                onClick={() => setRightTab("lyric")}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1 text-xs font-semibold transition ${
-                  rightTab === "lyric"
-                    ? "bg-[#18181B] text-white shadow-xs"
-                    : "text-zinc-600 hover:text-[#18181B]"
-                }`}
-              >
-                <Music2 className="h-3.5 w-3.5" />
-                歌词
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightTab("comment")}
-                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1 text-xs font-semibold transition ${
-                  rightTab === "comment"
-                    ? "bg-[#18181B] text-white shadow-xs"
-                    : "text-zinc-600 hover:text-[#18181B]"
-                }`}
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                评论
-              </button>
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-hidden rounded-[24px]">
-            {rightTab === "lyric" ? (
-              <LyricPane songId={track.id} />
-            ) : (
-              <CommentPanel songId={track.id} variant="nowPlaying" />
+        {/* 右半区：Apple Music 同步歌词 / 自适应深色评论 / 内嵌播放队列 */}
+        {!pureCover && (
+          <div
+            ref={rightPaneRef}
+            className="flex h-[76vh] min-h-0 min-w-0 flex-col overflow-hidden"
+          >
+            {prefs.rightPanel === "lyric" && (
+              <ImmersiveLyricView
+                songId={track.id}
+                active={rendered && !isClosing}
+                isPlaying={isPlaying}
+                showTranslation={prefs.showTranslation}
+                showRomaji={prefs.showRomaji}
+                enableBlur={prefs.lyricBlur}
+                enableWordMotion={prefs.wordMotion}
+                onMetaChange={setLyricMeta}
+              />
             )}
+
+            {prefs.rightPanel === "comment" && (
+              <div className="h-full min-h-0">
+                <CommentPanel songId={track.id} variant="nowPlaying" />
+              </div>
+            )}
+
+            {prefs.rightPanel === "queue" && <ImmersiveQueuePanel />}
           </div>
-        </div>
+        )}
+      </div>
+
+      {/* 右下角无外框悬浮工具条：纯图标轮廓 + 激活态高亮与极简底部小点 */}
+      <div
+        ref={bottomToolbarRef}
+        className="fixed right-7 bottom-5 z-30 flex items-center gap-4 px-1 py-1 opacity-60 transition-opacity duration-300 hover:opacity-100 focus-within:opacity-100"
+      >
+        {prefs.rightPanel === "lyric" && lyricMeta.hasTranslation && (
+          <button
+            type="button"
+            onClick={() => updatePref("showTranslation", !prefs.showTranslation)}
+            title="切换翻译歌词"
+            style={{
+              color: prefs.showTranslation ? "var(--np-fg)" : "var(--np-muted)",
+              opacity: prefs.showTranslation ? 1 : 0.62,
+            }}
+            className="relative flex h-8 w-6 items-center justify-center text-sm font-bold transition hover:opacity-100 active:scale-90"
+          >
+            译
+            {prefs.showTranslation && (
+              <span
+                className="absolute bottom-0 h-1 w-1 rounded-full"
+                style={{ backgroundColor: "var(--np-fg)" }}
+              />
+            )}
+          </button>
+        )}
+
+        {prefs.rightPanel === "lyric" && lyricMeta.hasRomaji && (
+          <button
+            type="button"
+            onClick={() => updatePref("showRomaji", !prefs.showRomaji)}
+            title="切换罗马音"
+            style={{
+              color: prefs.showRomaji ? "var(--np-fg)" : "var(--np-muted)",
+              opacity: prefs.showRomaji ? 1 : 0.62,
+            }}
+            className="relative flex h-8 w-6 items-center justify-center text-sm font-bold transition hover:opacity-100 active:scale-90"
+          >
+            音
+            {prefs.showRomaji && (
+              <span
+                className="absolute bottom-0 h-1 w-1 rounded-full"
+                style={{ backgroundColor: "var(--np-fg)" }}
+              />
+            )}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() =>
+            updatePref(
+              "artworkStyle",
+              prefs.artworkStyle === "cover" ? "vinyl" : "cover"
+            )
+          }
+          title={prefs.artworkStyle === "cover" ? "切换为黑胶唱片" : "切换为大圆角封面"}
+          style={{ color: "var(--np-muted)" }}
+          className="flex h-8 w-7 items-center justify-center transition hover:scale-110 hover:opacity-100 active:scale-90"
+        >
+          {prefs.artworkStyle === "cover" ? (
+            <Disc3 className="h-[19px] w-[19px]" strokeWidth={1.7} />
+          ) : (
+            <ImageIcon className="h-[19px] w-[19px]" strokeWidth={1.7} />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => toggleRightPanel("lyric")}
+          title={prefs.rightPanel === "lyric" ? "切换至纯封面模式" : "显示歌词"}
+          style={{
+            color: prefs.rightPanel === "lyric" ? "var(--np-fg)" : "var(--np-muted)",
+            opacity: prefs.rightPanel === "lyric" ? 1 : 0.62,
+          }}
+          className="relative flex h-8 w-7 items-center justify-center transition hover:scale-110 hover:opacity-100 active:scale-90"
+        >
+          <Music2 className="h-[19px] w-[19px]" strokeWidth={1.75} />
+          {prefs.rightPanel === "lyric" && (
+            <span
+              className="absolute bottom-0 h-1 w-1 rounded-full"
+              style={{ backgroundColor: "var(--np-fg)" }}
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => toggleRightPanel("comment")}
+          title={prefs.rightPanel === "comment" ? "切换至纯封面模式" : "查看评论"}
+          style={{
+            color: prefs.rightPanel === "comment" ? "var(--np-fg)" : "var(--np-muted)",
+            opacity: prefs.rightPanel === "comment" ? 1 : 0.62,
+          }}
+          className="relative flex h-8 w-7 items-center justify-center transition hover:scale-110 hover:opacity-100 active:scale-90"
+        >
+          <NcmCommentIcon className="h-[19px] w-[19px]" />
+          {prefs.rightPanel === "comment" && (
+            <span
+              className="absolute bottom-0 h-1 w-1 rounded-full"
+              style={{ backgroundColor: "var(--np-fg)" }}
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => toggleRightPanel("queue")}
+          title={prefs.rightPanel === "queue" ? "切换至纯封面模式" : "播放队列"}
+          style={{
+            color: prefs.rightPanel === "queue" ? "var(--np-fg)" : "var(--np-muted)",
+            opacity: prefs.rightPanel === "queue" ? 1 : 0.62,
+          }}
+          className="relative flex h-8 w-7 items-center justify-center transition hover:scale-110 hover:opacity-100 active:scale-90"
+        >
+          <NcmQueueIcon className="h-[19px] w-[19px]" />
+          {prefs.rightPanel === "queue" && (
+            <span
+              className="absolute bottom-0 h-1 w-1 rounded-full"
+              style={{ backgroundColor: "var(--np-fg)" }}
+            />
+          )}
+        </button>
       </div>
     </div>
   );

@@ -84,6 +84,7 @@ export const api = {
     invoke<AlbumDetail>("library_get_album_detail", { albumId }),
   subscribePlaylist: (playlistId: number, subscribe: boolean) =>
     invoke<boolean>("library_subscribe_playlist", { playlistId, subscribe }),
+  getCoverProxyBase: () => invoke<string | null>("library_get_cover_proxy_base"),
   fetchCoverThumbDataUrl: (url: string) =>
     invoke<string>("library_fetch_cover_thumb_data_url", { url }),
 
@@ -102,6 +103,8 @@ export const api = {
   setVolume: (volume: number) => invoke<void>("player_set_volume", { volume }),
   setPlayMode: (mode: PlayMode) => invoke<void>("player_set_play_mode", { mode }),
   setQuality: (level: QualityLevel) => invoke<void>("player_set_quality", { level }),
+  setSpectrumEnabled: (enabled: boolean) =>
+    invoke<void>("player_set_spectrum_enabled", { enabled }),
 };
 
 export const events = {
@@ -111,6 +114,8 @@ export const events = {
     listen<ProgressPayload>("player:progress", (e) => cb(e.payload)),
   onPlayerNotice: (cb: (notice: NoticePayload) => void): Promise<UnlistenFn> =>
     listen<NoticePayload>("player:notice", (e) => cb(e.payload)),
+  onPlayerSpectrum: (cb: (bars: number[]) => void): Promise<UnlistenFn> =>
+    listen<number[]>("player:spectrum", (e) => cb(e.payload)),
   onAuthStateChanged: (cb: (auth: AuthState) => void): Promise<UnlistenFn> =>
     listen<AuthState>("auth:state-changed", (e) => cb(e.payload)),
   onLibraryLikeChanged: (cb: (payload: LikeChangedPayload) => void): Promise<UnlistenFn> =>

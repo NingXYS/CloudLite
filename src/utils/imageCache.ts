@@ -1,9 +1,9 @@
-import { coverThumb } from "./image";
+import { coverThumb, normalizeCoverSize } from "./image";
 
-const MAX_SMALL_CACHE_ENTRIES = 240;
-const MAX_LARGE_CACHE_ENTRIES = 24;
+const MAX_SMALL_CACHE_ENTRIES = 320;
+const MAX_LARGE_CACHE_ENTRIES = 64;
 const SMALL_SIZE_THRESHOLD = 128;
-const MAX_PREFETCH_BATCH = 12;
+const MAX_PREFETCH_BATCH = 16;
 
 interface CachedEntry {
   resolvedUrl: string;
@@ -64,8 +64,9 @@ function setCached(cacheKey: string, entry: CachedEntry): void {
 
 export function getCachedCoverUrl(src: string, size: number): string | null {
   if (!src) return null;
-  const exactKey = makeKey(src, size);
-  const bucket = cacheBucket(size);
+  const bucketSize = normalizeCoverSize(size);
+  const exactKey = makeKey(src, bucketSize);
+  const bucket = cacheBucket(bucketSize);
   const exact = bucket.get(exactKey);
   if (exact) {
     bucket.delete(exactKey);
@@ -77,7 +78,7 @@ export function getCachedCoverUrl(src: string, size: number): string | null {
   if (!sizes || sizes.size === 0) return null;
   let bestSize = Infinity;
   for (const s of sizes) {
-    if (s >= size && s < bestSize) {
+    if (s >= bucketSize && s < bestSize) {
       bestSize = s;
     }
   }
@@ -94,10 +95,11 @@ export function getCachedCoverUrl(src: string, size: number): string | null {
 
 export function evictCachedCover(src: string, size: number): void {
   if (!src) return;
-  cacheBucket(size).delete(makeKey(src, size));
+  const bucketSize = normalizeCoverSize(size);
+  cacheBucket(bucketSize).delete(makeKey(src, bucketSize));
   const sizes = cachedSizesBySrc.get(src);
   if (sizes) {
-    sizes.delete(size);
+    sizes.delete(bucketSize);
     if (sizes.size === 0) cachedSizesBySrc.delete(src);
   }
 }
@@ -108,8 +110,9 @@ export function rememberLoadedCover(
   resolvedUrl: string
 ): void {
   if (!src || !resolvedUrl) return;
-  const cacheKey = makeKey(src, size);
-  const bucket = cacheBucket(size);
+  const bucketSize = normalizeCoverSize(size);
+  const cacheKey = makeKey(src, bucketSize);
+  const bucket = cacheBucket(bucketSize);
   const existing = bucket.get(cacheKey);
   if (existing) {
     bucket.delete(cacheKey);
@@ -120,25 +123,26 @@ export function rememberLoadedCover(
   const img = new Image();
   img.referrerPolicy = "no-referrer";
   img.src = resolvedUrl;
-  setCached(cacheKey, { resolvedUrl, img, src, size });
+  setCached(cacheKey, { resolvedUrl, img, src, size: bucketSize });
 }
 
 export function prefetchCovers(urls: readonly string[], size: number): void {
+  const bucketSize = normalizeCoverSize(size);
   const unique: string[] = [];
   const seen = new Set<string>();
   for (const raw of urls) {
     if (!raw || seen.has(raw)) continue;
     seen.add(raw);
-    if (getCachedCoverUrl(raw, size) !== null) continue;
-    const cacheKey = makeKey(raw, size);
+    if (getCachedCoverUrl(raw, bucketSize) !== null) continue;
+    const cacheKey = makeKey(raw, bucketSize);
     if (inflightPrefetch.has(cacheKey)) continue;
     unique.push(raw);
     if (unique.length >= MAX_PREFETCH_BATCH) break;
   }
 
   for (const src of unique) {
-    const cacheKey = makeKey(src, size);
-    const resolvedUrl = coverThumb(src, size, 0);
+    const cacheKey = makeKey(src, bucketSize);
+    const resolvedUrl = coverThumb(src, bucketSize, 0);
     if (!resolvedUrl) continue;
     inflightPrefetch.add(cacheKey);
 
@@ -149,7 +153,7 @@ export function prefetchCovers(urls: readonly string[], size: number): void {
       img.onload = null;
       img.onerror = null;
       inflightPrefetch.delete(cacheKey);
-      setCached(cacheKey, { resolvedUrl, img, src, size });
+      setCached(cacheKey, { resolvedUrl, img, src, size: bucketSize });
     };
     img.onerror = () => {
       img.onload = null;

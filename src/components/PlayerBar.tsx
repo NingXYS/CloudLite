@@ -83,6 +83,7 @@ export function PlayerBar() {
         <div className="flex w-72 min-w-0 items-center gap-3 pl-1">
           <button
             type="button"
+            data-player-bar-cover="true"
             disabled={!track}
             onClick={() => track && setDetailOpen(true)}
             title={track ? "展开歌曲详情与歌词" : undefined}

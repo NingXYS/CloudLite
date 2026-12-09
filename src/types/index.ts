@@ -190,11 +190,19 @@ export interface DailyRecommendResult {
   updated_at: number;
 }
 
+export interface LyricWord {
+  start_secs: number;
+  duration_secs: number;
+  text: string;
+}
+
 export interface LyricLine {
   time_secs: number;
+  end_secs?: number | null;
   text: string;
   translation: string | null;
   romaji: string | null;
+  words?: LyricWord[];
 }
 
 export interface LyricData {
@@ -202,6 +210,7 @@ export interface LyricData {
   lines: LyricLine[];
   has_translation: boolean;
   has_romaji: boolean;
+  has_word_timing?: boolean;
   instrumental: boolean;
 }
 
