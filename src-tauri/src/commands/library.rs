@@ -1,18 +1,22 @@
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::auth::{current_uid, AppState};
 use crate::error::AppError;
 use crate::models::{
     AlbumDetail, ArtistAlbumsPage, ArtistDetail, CommentsPage, DailyRecommendResult, LyricData,
-    PlaylistDetail, PlaylistSummary, SearchAlbumsResult, SearchArtistsResult,
+    PlaylistDetail, PlaylistSummary, RecentPlayItem, SearchAlbumsResult, SearchArtistsResult,
     SearchPlaylistsResult, SearchResult, SongComment, Track,
 };
 use crate::protocol::endpoints::current_recommend_day_key;
+use crate::storage::recent::{
+    clear_recent_plays, load_recent_plays, merge_cloud_recent_plays, remove_recent_play,
+};
 use crate::storage::cache::{
     invalidate_liked_ids_cache, invalidate_playlist_caches, invalidate_playlist_detail_cache,
     invalidate_playlists_cache, load_daily_recommend_cache, load_daily_recommend_cache_stale,
     load_liked_ids_cache, load_lyric_cache, load_playlist_detail_cache,
-    load_playlist_detail_cache_stale, load_playlist_preview_cache, load_playlists_cache,
+    load_playlist_detail_cache_stale, load_playlist_preview_cache,
+    load_playlist_preview_cache_stale, load_playlists_cache,
     load_playlists_cache_stale, save_daily_recommend_cache, save_liked_ids_cache, save_lyric_cache,
     save_playlist_detail_cache, save_playlist_preview_cache, save_playlists_cache,
 };
@@ -98,6 +102,9 @@ pub async fn library_get_playlist_preview(
         Err(err) => {
             if let Some(stale) = load_playlist_detail_cache_stale(playlist_id) {
                 return Ok(stale.tracks.into_iter().take(take).collect());
+            }
+            if let Some(stale_prev) = load_playlist_preview_cache_stale(playlist_id) {
+                return Ok(stale_prev.into_iter().take(take).collect());
             }
             Err(err)
         }
@@ -510,4 +517,61 @@ pub async fn library_fetch_cover_thumb_data_url(url: String) -> Result<String, A
         cover.mime,
         base64::engine::general_purpose::STANDARD.encode(&cover.bytes)
     ))
+}
+
+#[tauri::command]
+pub async fn library_get_recent_plays(
+    state: State<'_, AppState>,
+    sync_cloud: bool,
+) -> Result<Vec<RecentPlayItem>, AppError> {
+    let uid = current_uid(&state).await?;
+    let local = tokio::task::spawn_blocking(move || load_recent_plays(uid))
+        .await
+        .unwrap_or_default();
+
+    if !sync_cloud && !local.is_empty() {
+        return Ok(local);
+    }
+
+    match state.protocol.get_recent_songs(300).await {
+        Ok(cloud) => {
+            let merged =
+                tokio::task::spawn_blocking(move || merge_cloud_recent_plays(uid, cloud))
+                    .await
+                    .unwrap_or(local);
+            Ok(merged)
+        }
+        Err(err) => {
+            tracing::warn!("同步云端最近播放失败，返回本地记录: {err}");
+            Ok(local)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn library_remove_recent_play(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    song_id: u64,
+) -> Result<Vec<RecentPlayItem>, AppError> {
+    let uid = current_uid(&state).await?;
+    let updated = tokio::task::spawn_blocking(move || remove_recent_play(uid, song_id))
+        .await
+        .map_err(|e| AppError::Storage(format!("移除最近播放记录失败: {e}")))?;
+    let _ = app.emit("library:recent-changed", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn library_clear_recent_plays(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let uid = current_uid(&state).await?;
+    tokio::task::spawn_blocking(move || clear_recent_plays(uid))
+        .await
+        .map_err(|e| AppError::Storage(format!("清空最近播放记录失败: {e}")))?;
+    let empty: Vec<RecentPlayItem> = Vec::new();
+    let _ = app.emit("library:recent-changed", &empty);
+    Ok(())
 }

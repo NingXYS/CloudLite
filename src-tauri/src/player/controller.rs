@@ -9,12 +9,16 @@ use tracing::{info, warn};
 use crate::error::AppError;
 use crate::models::{
     ActualQualityInfo, NoticePayload, PlayMode, PlaybackStatus, PlayerSnapshot, ProgressPayload,
-    QualityLevel, StreamInfo, Track,
+    QualityLevel, StreamInfo, Track, TrackWaveform,
 };
 use crate::player::backend::{AudioBackend, AudioBackendEvent};
 use crate::player::gst_engine::GStreamerBackend;
 use crate::player::queue::PlayQueue;
+use crate::player::waveform::{
+    detect_fallback_chorus, extract_waveform_from_file, WAVEFORM_BARS,
+};
 use crate::protocol::NcmProtocol;
+use crate::storage::cache::{load_waveform_cache, save_waveform_cache};
 use crate::storage::settings::{load_settings, update_settings};
 
 #[derive(Debug, Clone)]
@@ -23,6 +27,7 @@ pub enum PlayerBroadcastEvent {
     Progress(ProgressPayload),
     Notice(NoticePayload),
     Spectrum(Vec<f32>),
+    Waveform(TrackWaveform),
 }
 
 struct PlayerInner {
@@ -39,8 +44,11 @@ struct PlayerInner {
     pending_pause_after_load: bool,
     retry_count: u8,
     consecutive_skip_count: usize,
+    consecutive_stream_errors: u8,
+    error_handled_seq: Option<u64>,
     load_seq: u64,
     spectrum_enabled: bool,
+    current_waveform: Option<TrackWaveform>,
     backend: Option<Arc<dyn AudioBackend>>,
 }
 
@@ -72,8 +80,11 @@ impl PlayerController {
             pending_pause_after_load: false,
             retry_count: 0,
             consecutive_skip_count: 0,
+            consecutive_stream_errors: 0,
+            error_handled_seq: None,
             load_seq: 0,
             spectrum_enabled: false,
+            current_waveform: None,
             backend: None,
         };
 
@@ -181,23 +192,36 @@ impl PlayerController {
                     let _ = self.tx.send(PlayerBroadcastEvent::Progress(payload));
                 }
                 AudioBackendEvent::TrackReady => {
-                    let mut guard = self.inner.lock().await;
-                    let seek_to = guard.pending_seek_secs.take();
-                    let pause_after = guard.pending_pause_after_load;
-                    guard.pending_pause_after_load = false;
-                    guard.status = if pause_after {
-                        PlaybackStatus::Paused
-                    } else {
-                        PlaybackStatus::Playing
+                    let (backend_opt, seek_to, pause_after, snap) = {
+                        let mut guard = self.inner.lock().await;
+                        guard.consecutive_stream_errors = 0;
+                        guard.error_handled_seq = None;
+                        let seek_to = guard.pending_seek_secs.take();
+                        let pause_after = guard.pending_pause_after_load;
+                        guard.pending_pause_after_load = false;
+                        guard.status = if pause_after {
+                            PlaybackStatus::Paused
+                        } else {
+                            PlaybackStatus::Playing
+                        };
+                        (
+                            guard.backend.clone(),
+                            seek_to,
+                            pause_after,
+                            snapshot_meta_from(&guard),
+                        )
                     };
-                    if let Some(ref backend) = guard.backend {
-                        if let Some(pos) = seek_to {
-                            let _ = backend.seek_absolute(pos);
-                        }
-                        let _ = backend.set_pause(pause_after);
+                    if let Some(backend) = backend_opt {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Some(pos) = seek_to {
+                                let _ = backend.seek_absolute(pos);
+                            }
+                            if pause_after {
+                                let _ = backend.set_pause(true);
+                            }
+                        })
+                        .await;
                     }
-                    let snap = snapshot_meta_from(&guard);
-                    drop(guard);
                     let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                 }
                 AudioBackendEvent::EndOfStream => {
@@ -209,21 +233,96 @@ impl PlayerController {
                 }
                 AudioBackendEvent::StreamError(msg) => {
                     warn!("音频后端流错误: {msg}");
-                    let seq = self.inner.lock().await.load_seq;
-                    let ctrl = Arc::clone(&self);
-                    tokio::spawn(async move {
-                        ctrl.handle_stream_error(seq).await;
-                    });
+                    let seq_opt = {
+                        let mut guard = self.inner.lock().await;
+                        // 同一 load_seq 可能在 1ms 内连发多条 GStreamer 级联错误（souphttpsrc + typefind），
+                        // 仅处理第一条，彻底杜绝并发二次触发与雪崩切歌。
+                        if guard.error_handled_seq == Some(guard.load_seq) {
+                            None
+                        } else {
+                            guard.error_handled_seq = Some(guard.load_seq);
+                            Some(guard.load_seq)
+                        }
+                    };
+                    if let Some(seq) = seq_opt {
+                        let ctrl = Arc::clone(&self);
+                        tokio::spawn(async move {
+                            ctrl.handle_stream_error(seq).await;
+                        });
+                    }
                 }
                 AudioBackendEvent::Spectrum(bars) => {
                     let _ = self.tx.send(PlayerBroadcastEvent::Spectrum(bars));
+                }
+                AudioBackendEvent::DownloadCompleted(temp_path) => {
+                    let info_opt = {
+                        let guard = self.inner.lock().await;
+                        let song_id = guard.queue.current().map(|t| t.id);
+                        let has_peaks = guard
+                            .current_waveform
+                            .as_ref()
+                            .map(|w| Some(w.song_id) == song_id && !w.peaks.is_empty())
+                            .unwrap_or(false);
+                        if has_peaks {
+                            None
+                        } else {
+                            song_id.map(|id| {
+                                let existing_chorus = guard
+                                    .current_waveform
+                                    .as_ref()
+                                    .filter(|w| w.song_id == id)
+                                    .map(|w| w.chorus.clone())
+                                    .unwrap_or_default();
+                                (id, guard.load_seq, guard.duration_secs, existing_chorus)
+                            })
+                        }
+                    };
+
+                    if let Some((song_id, seq, duration_secs, existing_chorus)) = info_opt {
+                        let ctrl = Arc::clone(&self);
+                        tokio::spawn(async move {
+                            let peaks_res = tokio::task::spawn_blocking(move || {
+                                extract_waveform_from_file(&temp_path, WAVEFORM_BARS)
+                            })
+                            .await;
+                            let Ok(Ok(peaks)) = peaks_res else {
+                                return;
+                            };
+
+                            let mut chorus = existing_chorus;
+                            if chorus.is_empty() {
+                                if let Ok(fetched) = ctrl.protocol.get_song_chorus(song_id).await {
+                                    chorus = fetched;
+                                }
+                            }
+                            if chorus.is_empty() {
+                                chorus = detect_fallback_chorus(&peaks, duration_secs);
+                            }
+
+                            let wf = TrackWaveform {
+                                song_id,
+                                peaks,
+                                chorus,
+                            };
+                            save_waveform_cache(&wf);
+
+                            let mut guard = ctrl.inner.lock().await;
+                            if guard.load_seq == seq
+                                && guard.queue.current().map(|t| t.id) == Some(song_id)
+                            {
+                                guard.current_waveform = Some(wf.clone());
+                                drop(guard);
+                                let _ = ctrl.tx.send(PlayerBroadcastEvent::Waveform(wf));
+                            }
+                        });
+                    }
                 }
             }
         }
     }
 
     async fn handle_stream_error(self: &Arc<Self>, expected_seq: u64) {
-        let (track_opt, pos, can_retry) = {
+        let (track_opt, pos, can_retry, too_many_errors) = {
             let mut guard = self.inner.lock().await;
             if guard.load_seq != expected_seq {
                 return;
@@ -231,9 +330,26 @@ impl PlayerController {
             let can = guard.retry_count == 0;
             if can {
                 guard.retry_count = 1;
+                (guard.queue.current().cloned(), guard.position_secs, true, false)
+            } else {
+                guard.consecutive_stream_errors = guard.consecutive_stream_errors.saturating_add(1);
+                let stop_now = guard.consecutive_stream_errors >= 3;
+                if stop_now {
+                    guard.status = PlaybackStatus::Error;
+                    let snap = snapshot_meta_from(&guard);
+                    let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                    let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
+                        kind: "stream_error".to_string(),
+                        message: "连续多首音频流加载失败，请检查网络或代理设置后重试".to_string(),
+                    }));
+                }
+                (guard.queue.current().cloned(), guard.position_secs, false, stop_now)
             }
-            (guard.queue.current().cloned(), guard.position_secs, can)
         };
+
+        if too_many_errors {
+            return;
+        }
 
         if can_retry {
             if let Some(track) = track_opt {
@@ -256,6 +372,11 @@ impl PlayerController {
         snapshot_with_queue(&guard)
     }
 
+    pub async fn get_current_waveform(&self) -> Option<TrackWaveform> {
+        let guard = self.inner.lock().await;
+        guard.current_waveform.clone()
+    }
+
     pub async fn current_track_id(&self) -> Option<u64> {
         let guard = self.inner.lock().await;
         guard.queue.current().map(|t| t.id)
@@ -270,6 +391,8 @@ impl PlayerController {
             let mut guard = self.inner.lock().await;
             guard.queue.replace_and_select(tracks, start_index);
             guard.consecutive_skip_count = 0;
+            guard.consecutive_stream_errors = 0;
+            guard.error_handled_seq = None;
             let snap = snapshot_with_queue(&guard);
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         }
@@ -281,6 +404,8 @@ impl PlayerController {
             let mut guard = self.inner.lock().await;
             guard.queue.insert_next_and_select(track);
             guard.consecutive_skip_count = 0;
+            guard.consecutive_stream_errors = 0;
+            guard.error_handled_seq = None;
             let snap = snapshot_with_queue(&guard);
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         }
@@ -349,27 +474,36 @@ impl PlayerController {
     }
 
     pub async fn toggle_pause(self: &Arc<Self>) -> Result<(), AppError> {
-        let mut guard = self.inner.lock().await;
-        if guard.queue.current().is_none() {
-            return Ok(());
-        }
-        if guard.status == PlaybackStatus::Loading {
-            guard.pending_pause_after_load = !guard.pending_pause_after_load;
-            return Ok(());
-        }
-        if guard.backend.is_none() {
-            drop(guard);
+        let (backend_opt, target_paused, should_reload) = {
+            let mut guard = self.inner.lock().await;
+            if guard.queue.current().is_none() {
+                return Ok(());
+            }
+            if guard.status == PlaybackStatus::Loading {
+                guard.pending_pause_after_load = !guard.pending_pause_after_load;
+                return Ok(());
+            }
+            if guard.backend.is_none()
+                || matches!(guard.status, PlaybackStatus::Error | PlaybackStatus::Idle)
+            {
+                (None, false, true)
+            } else {
+                let target = guard.status != PlaybackStatus::Paused;
+                (guard.backend.clone(), target, false)
+            }
+        };
+
+        if should_reload {
             return self.load_current_track(None, false, false).await;
         }
-        let target_paused = guard.status != PlaybackStatus::Paused;
-        let res = guard
-            .backend
-            .as_ref()
-            .expect("backend checked above")
-            .set_pause(target_paused);
-        if let Err(e) = res {
-            return Err(e);
+
+        if let Some(backend) = backend_opt {
+            tokio::task::spawn_blocking(move || backend.set_pause(target_paused))
+                .await
+                .map_err(|e| AppError::Player(format!("切换播放/暂停任务失败: {e}")))??;
         }
+
+        let mut guard = self.inner.lock().await;
         guard.status = if target_paused {
             PlaybackStatus::Paused
         } else {
@@ -474,10 +608,13 @@ impl PlayerController {
     }
 
     pub async fn set_spectrum_enabled(&self, enabled: bool) -> Result<(), AppError> {
-        let mut guard = self.inner.lock().await;
-        guard.spectrum_enabled = enabled;
-        if let Some(ref backend) = guard.backend {
-            backend.set_spectrum_enabled(enabled)?;
+        let backend_opt = {
+            let mut guard = self.inner.lock().await;
+            guard.spectrum_enabled = enabled;
+            guard.backend.clone()
+        };
+        if let Some(backend) = backend_opt {
+            let _ = tokio::task::spawn_blocking(move || backend.set_spectrum_enabled(enabled)).await;
         }
         Ok(())
     }
@@ -594,6 +731,7 @@ impl PlayerController {
         let seq = {
             let mut guard = self.inner.lock().await;
             guard.load_seq = guard.load_seq.wrapping_add(1);
+            guard.error_handled_seq = None;
             guard.load_seq
         };
 
@@ -612,6 +750,51 @@ impl PlayerController {
                 guard.position_secs = seek_secs.unwrap_or(0.0);
                 guard.last_seek_at = None;
                 guard.duration_secs = (track.duration_ms as f64) / 1000.0;
+                if let Some(cached_wf) = load_waveform_cache(track.id) {
+                    guard.current_waveform = Some(cached_wf.clone());
+                    let _ = self.tx.send(PlayerBroadcastEvent::Waveform(cached_wf));
+                } else {
+                    guard.current_waveform = Some(TrackWaveform {
+                        song_id: track.id,
+                        peaks: Vec::new(),
+                        chorus: Vec::new(),
+                    });
+                    let _ = self.tx.send(PlayerBroadcastEvent::Waveform(TrackWaveform {
+                        song_id: track.id,
+                        peaks: Vec::new(),
+                        chorus: Vec::new(),
+                    }));
+                    let ctrl = Arc::clone(self);
+                    let song_id = track.id;
+                    tokio::spawn(async move {
+                        if let Ok(chorus) = ctrl.protocol.get_song_chorus(song_id).await {
+                            if !chorus.is_empty() {
+                                let mut guard = ctrl.inner.lock().await;
+                                if guard.load_seq == seq
+                                    && guard.queue.current().map(|t| t.id) == Some(song_id)
+                                {
+                                    let peaks = guard
+                                        .current_waveform
+                                        .as_ref()
+                                        .filter(|w| w.song_id == song_id)
+                                        .map(|w| w.peaks.clone())
+                                        .unwrap_or_default();
+                                    let wf = TrackWaveform {
+                                        song_id,
+                                        peaks,
+                                        chorus,
+                                    };
+                                    if !wf.peaks.is_empty() {
+                                        save_waveform_cache(&wf);
+                                    }
+                                    guard.current_waveform = Some(wf.clone());
+                                    drop(guard);
+                                    let _ = ctrl.tx.send(PlayerBroadcastEvent::Waveform(wf));
+                                }
+                            }
+                        }
+                    });
+                }
                 guard.pending_seek_secs = seek_secs;
                 guard.pending_pause_after_load = pause_after;
                 if !is_retry {
@@ -622,9 +805,26 @@ impl PlayerController {
                 (track, guard.preferred_quality)
             };
 
-            let resolved = self
+            let resolved = match self
                 .resolve_stream_with_fallback(track.id, preferred_quality)
-                .await?;
+                .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    let mut guard = self.inner.lock().await;
+                    if guard.load_seq == seq {
+                        guard.status = PlaybackStatus::Error;
+                        let snap = snapshot_meta_from(&guard);
+                        drop(guard);
+                        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                        let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
+                            kind: "stream_error".to_string(),
+                            message: format!("《{}》加载失败：{}", track.name, err),
+                        }));
+                    }
+                    return Err(err);
+                }
+            };
 
             {
                 let guard = self.inner.lock().await;
@@ -682,27 +882,55 @@ impl PlayerController {
                 }));
             }
 
-            let mut guard = self.inner.lock().await;
-            if guard.load_seq != seq {
-                return Ok(());
-            }
-            guard.consecutive_skip_count = 0;
-            guard.actual_quality = Some(ActualQualityInfo {
-                level: stream.level,
-                format: stream.format.clone(),
-                bitrate_kbps: stream.bitrate_kbps,
-                sample_rate_hz: None,
-                is_trial: stream.is_trial,
-            });
-            let pause_now = guard.pending_pause_after_load;
-            if let Some(ref backend) = guard.backend {
-                backend.load_url(&stream.url)?;
-                if pause_now {
-                    let _ = backend.set_pause(true);
+            let (backend_opt, pause_now, snap) = {
+                let mut guard = self.inner.lock().await;
+                if guard.load_seq != seq {
+                    return Ok(());
+                }
+                guard.consecutive_skip_count = 0;
+                guard.actual_quality = Some(ActualQualityInfo {
+                    level: stream.level,
+                    format: stream.format.clone(),
+                    bitrate_kbps: stream.bitrate_kbps,
+                    sample_rate_hz: None,
+                    is_trial: stream.is_trial,
+                });
+                let pause_now = guard.pending_pause_after_load;
+                let backend_opt = guard.backend.clone();
+                let snap = snapshot_meta_from(&guard);
+                (backend_opt, pause_now, snap)
+            };
+
+            // 切勿在持有 self.inner 互斥锁期间同步调用 GStreamer set_state，否则会阻塞事件循环与播控指令
+            if let Some(backend) = backend_opt {
+                let url = stream.url.clone();
+                let load_res = tokio::task::spawn_blocking(move || {
+                    backend.load_url(&url)?;
+                    if pause_now {
+                        let _ = backend.set_pause(true);
+                    }
+                    Ok::<(), AppError>(())
+                })
+                .await
+                .map_err(|e| AppError::Player(format!("启动音频播放任务失败: {e}")))
+                .and_then(|r| r);
+
+                if let Err(err) = load_res {
+                    let mut guard = self.inner.lock().await;
+                    if guard.load_seq == seq {
+                        guard.status = PlaybackStatus::Error;
+                        let err_snap = snapshot_meta_from(&guard);
+                        drop(guard);
+                        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(err_snap));
+                        let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
+                            kind: "stream_error".to_string(),
+                            message: format!("《{}》播放失败：{}", track.name, err),
+                        }));
+                    }
+                    return Err(err);
                 }
             }
-            let snap = snapshot_meta_from(&guard);
-            drop(guard);
+
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
             return Ok(());
         }
@@ -882,8 +1110,32 @@ mod tests {
         ) -> Result<crate::models::DailyRecommendResult, AppError> {
             unreachable!()
         }
+        async fn get_recent_songs(
+            &self,
+            _limit: u32,
+        ) -> Result<Vec<crate::models::RecentPlayItem>, AppError> {
+            Ok(Vec::new())
+        }
+        async fn report_song_start(&self, _song_id: u64, _source_id: u64) -> Result<(), AppError> {
+            Ok(())
+        }
+        async fn report_song_play(
+            &self,
+            _song_id: u64,
+            _source_id: u64,
+            _played_secs: u64,
+            _completed: bool,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
         async fn get_song_lyric(&self, _song_id: u64) -> Result<crate::models::LyricData, AppError> {
             unreachable!()
+        }
+        async fn get_song_chorus(
+            &self,
+            _song_id: u64,
+        ) -> Result<Vec<crate::models::ChorusSegment>, AppError> {
+            Ok(Vec::new())
         }
         async fn get_liked_song_ids(&self, _uid: u64) -> Result<Vec<u64>, AppError> {
             unreachable!()

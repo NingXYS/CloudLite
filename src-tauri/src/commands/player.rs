@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::commands::auth::AppState;
 use crate::error::AppError;
-use crate::models::{PlayMode, PlayerSnapshot, QualityLevel, Track};
+use crate::models::{PlayMode, PlayerSnapshot, QualityLevel, Track, TrackWaveform};
 
 #[tauri::command]
 pub async fn player_get_state(state: State<'_, AppState>) -> Result<PlayerSnapshot, AppError> {
@@ -108,4 +108,11 @@ pub async fn player_set_spectrum_enabled(
     enabled: bool,
 ) -> Result<(), AppError> {
     state.player.set_spectrum_enabled(enabled).await
+}
+
+#[tauri::command]
+pub async fn player_get_waveform(
+    state: State<'_, AppState>,
+) -> Result<Option<TrackWaveform>, AppError> {
+    Ok(state.player.get_current_waveform().await)
 }

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -11,10 +12,11 @@ use tokio::sync::{broadcast, Semaphore};
 use tracing::{debug, info, warn};
 
 use crate::error::AppError;
+use crate::protocol::net::{self, format_reqwest_error, ClientRole};
 use crate::storage::cache_dir;
 
 const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024; // 2 MB
-const MAX_CONCURRENT_FETCHES: usize = 12;
+const MAX_CONCURRENT_FETCHES: usize = 6;
 const PRUNE_EVERY_N_WRITES: usize = 80;
 const MAX_CACHE_FILES: usize = 2500;
 const MAX_CACHE_BYTES: u64 = 160 * 1024 * 1024; // 160 MB
@@ -28,16 +30,26 @@ pub struct CachedCover {
 
 type InflightResult = Result<Arc<CachedCover>, String>;
 
-static COVER_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static FETCH_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static INFLIGHT_MAP: OnceLock<Mutex<HashMap<String, broadcast::Sender<InflightResult>>>> =
     OnceLock::new();
 static WRITE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static LOCAL_PROXY_BASE: OnceLock<String> = OnceLock::new();
+static LOCAL_AUDIO_PROXY_BASE: OnceLock<String> = OnceLock::new();
 
 /// 返回本地封面缓存代理的基础 URL（格式：`http://127.0.0.1:<port>/c?t=<token>`）。
 pub fn cover_proxy_base_url() -> Option<String> {
     LOCAL_PROXY_BASE.get().cloned()
+}
+
+/// 将远程 HTTP/HTTPS 音频流包装为本地 loopback 流代理 URL，
+/// 统一复用 Rust 侧的存活代理探测、VPN 开关热切换与 IPv4 直连兜底，
+/// 彻底规避 GStreamer souphttpsrc 命中关闭 VPN 后残留失效系统代理（ECONNREFUSED）的问题。
+pub fn audio_proxy_url(target_url: &str) -> Option<String> {
+    let base = LOCAL_AUDIO_PROXY_BASE.get()?;
+    let mut u = reqwest::Url::parse(base).ok()?;
+    u.query_pairs_mut().append_pair("u", target_url);
+    Some(u.to_string())
 }
 
 /// 在仅本机可访问的 `127.0.0.1:0` 上启动极简 HTTP/1.1 封面缓存服务，
@@ -65,7 +77,9 @@ pub fn start_local_cover_server() -> Option<String> {
     rand::thread_rng().fill(&mut token_bytes);
     let token = hex::encode(token_bytes);
     let base_url = format!("http://127.0.0.1:{}/c?t={token}", addr.port());
+    let audio_base_url = format!("http://127.0.0.1:{}/a?t={token}", addr.port());
     let _ = LOCAL_PROXY_BASE.set(base_url.clone());
+    let _ = LOCAL_AUDIO_PROXY_BASE.set(audio_base_url);
 
     let expected_token = Arc::new(token);
     tauri::async_runtime::spawn(async move {
@@ -79,6 +93,7 @@ pub fn start_local_cover_server() -> Option<String> {
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
+            let _ = stream.set_nodelay(true);
             let tok = Arc::clone(&expected_token);
             tokio::spawn(async move {
                 handle_proxy_connection(stream, &tok).await;
@@ -89,20 +104,57 @@ pub fn start_local_cover_server() -> Option<String> {
     Some(base_url)
 }
 
-async fn handle_proxy_connection(mut stream: tokio::net::TcpStream, expected_token: &str) {
-    let mut buf = [0u8; 4096];
-    let n = match tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await {
-        Ok(Ok(n)) if n > 0 => n,
-        _ => return,
-    };
+async fn read_http_request_head(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut data = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 2048];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while data.len() < 8192 {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let n = match tokio::time::timeout(deadline - now, stream.read(&mut chunk)).await {
+            Ok(Ok(n)) if n > 0 => n,
+            _ => break,
+        };
+        data.extend_from_slice(&chunk[..n]);
+        if data.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    if data.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&data).into_owned())
+    }
+}
 
-    let req_text = String::from_utf8_lossy(&buf[..n]);
-    let Some(first_line) = req_text.lines().next() else {
+async fn handle_proxy_connection(mut stream: tokio::net::TcpStream, expected_token: &str) {
+    let Some(req_text) = read_http_request_head(&mut stream).await else {
+        return;
+    };
+    let mut lines = req_text.lines();
+    let Some(first_line) = lines.next() else {
         return;
     };
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path_and_query = parts.next().unwrap_or("");
+
+    let mut range_header: Option<String> = None;
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                let v = value.trim();
+                if !v.is_empty() {
+                    range_header = Some(v.to_string());
+                }
+            }
+        }
+    }
 
     if method != "GET" && method != "HEAD" {
         let _ = write_http_error(&mut stream, 405, "Method Not Allowed").await;
@@ -114,7 +166,8 @@ async fn handle_proxy_connection(mut stream: tokio::net::TcpStream, expected_tok
         let _ = write_http_error(&mut stream, 400, "Bad Request").await;
         return;
     };
-    if parsed.path() != "/c" {
+    let path = parsed.path();
+    if path != "/c" && path != "/a" {
         let _ = write_http_error(&mut stream, 404, "Not Found").await;
         return;
     }
@@ -139,6 +192,11 @@ async fn handle_proxy_connection(mut stream: tokio::net::TcpStream, expected_tok
         return;
     };
 
+    if path == "/a" {
+        handle_audio_proxy_stream(stream, method, &url, range_header.as_deref()).await;
+        return;
+    }
+
     match fetch_or_load(&url).await {
         Ok(cover) => {
             let header = format!(
@@ -151,10 +209,196 @@ async fn handle_proxy_connection(mut stream: tokio::net::TcpStream, expected_tok
             }
             let _ = stream.shutdown().await;
         }
-        Err(_) => {
+        Err(e) => {
+            warn!("本地封面代理拉取失败 ({url}): {e}");
             let _ = write_http_error(&mut stream, 502, "Bad Gateway").await;
         }
     }
+}
+
+fn is_allowed_audio_url(raw_url: &str) -> Result<reqwest::Url, AppError> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|_| AppError::InvalidInput("无效的音频流 URL".to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(AppError::InvalidInput("不支持的音频流协议".to_string()));
+    }
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".local") {
+        return Err(AppError::InvalidInput("不允许的音频流目标".to_string()));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        let forbidden = match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+            }
+            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+        };
+        if forbidden {
+            return Err(AppError::InvalidInput("不允许的音频流目标".to_string()));
+        }
+    }
+    Ok(parsed)
+}
+
+async fn handle_audio_proxy_stream(
+    mut stream: tokio::net::TcpStream,
+    method: &str,
+    raw_url: &str,
+    range_header: Option<&str>,
+) {
+    let parsed = match is_allowed_audio_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => {
+            warn!("拒绝非法音频流代理请求: {e}");
+            let _ = write_http_error(&mut stream, 400, "Bad Request").await;
+            return;
+        }
+    };
+
+    let transport_kinds = net::ordered_transport_kinds().await;
+    let mut url_variants = vec![parsed.clone()];
+    let mut alt = parsed.clone();
+    let alt_scheme = if parsed.scheme() == "http" {
+        "https"
+    } else {
+        "http"
+    };
+    if alt.set_scheme(alt_scheme).is_ok() {
+        url_variants.push(alt);
+    }
+
+    let mut upstream_resp: Option<reqwest::Response> = None;
+    let mut fallback_error_resp: Option<reqwest::Response> = None;
+    let mut last_err = String::new();
+
+    'outer: for (t_idx, kind) in transport_kinds.iter().enumerate() {
+        for (u_idx, candidate_url) in url_variants.iter().enumerate() {
+            // 主通道首次命中 VPN 关闭瞬间残留的死连接时，重置连接池后再立即重试 1 次
+            let max_tries = if t_idx == 0 && u_idx == 0 { 2 } else { 1 };
+            for try_idx in 0..max_tries {
+                let Ok(client) = net::get_client(ClientRole::AudioStream, kind).await else {
+                    break;
+                };
+                let mut req = if method == "HEAD" {
+                    client.head(candidate_url.clone())
+                } else {
+                    client.get(candidate_url.clone())
+                };
+                req = req
+                    .header(reqwest::header::REFERER, "https://music.163.com/")
+                    .header(reqwest::header::ACCEPT_ENCODING, "identity");
+                if let Some(range) = range_header {
+                    req = req.header(reqwest::header::RANGE, range);
+                }
+
+                match req.send().await {
+                    Ok(resp) => {
+                        if resp.status().is_success() {
+                            upstream_resp = Some(resp);
+                            break 'outer;
+                        }
+                        let status = resp.status();
+                        last_err =
+                            format!("HTTP {status} ({}, {})", candidate_url.scheme(), kind.label());
+                        debug!(
+                            "音频流代理上游返回非成功状态码 (host={}, via={}): {status}",
+                            parsed.host_str().unwrap_or("unknown"),
+                            kind.label()
+                        );
+                        if fallback_error_resp.is_none() {
+                            fallback_error_resp = Some(resp);
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = format!("{} ({})", format_reqwest_error(&e), kind.label());
+                        if e.is_connect() || e.is_timeout() || e.is_request() {
+                            net::invalidate_proxy_probe().await;
+                            net::reset_client(ClientRole::AudioStream, kind).await;
+                            if try_idx + 1 < max_tries {
+                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(mut resp) = upstream_resp.or(fallback_error_resp) else {
+        warn!(
+            "音频流代理拉取失败 (host={}): {last_err}",
+            parsed.host_str().unwrap_or("unknown")
+        );
+        let _ = write_http_error(&mut stream, 502, "Bad Gateway").await;
+        return;
+    };
+
+    let status = resp.status();
+    let reason = status.canonical_reason().unwrap_or("OK");
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_length = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let content_range = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let accept_ranges = resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("bytes");
+
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nAccept-Ranges: {}\r\nConnection: close\r\n",
+        status.as_u16(),
+        reason,
+        content_type,
+        accept_ranges
+    );
+    if let Some(len) = content_length {
+        head.push_str(&format!("Content-Length: {len}\r\n"));
+    }
+    if let Some(range) = content_range {
+        head.push_str(&format!("Content-Range: {range}\r\n"));
+    }
+    head.push_str("\r\n");
+
+    if stream.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+
+    if method == "GET" {
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if stream.write_all(&chunk).await.is_err() {
+                        // GStreamer 主动取消/切歌/seek 关闭连接，静默退出
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    debug!("音频流代理读取上游分块中断: {}", format_reqwest_error(&e));
+                    break;
+                }
+            }
+        }
+    }
+    let _ = stream.shutdown().await;
 }
 
 async fn write_http_error(
@@ -172,19 +416,6 @@ async fn write_http_error(
 
 fn covers_dir() -> PathBuf {
     cache_dir().join("covers")
-}
-
-fn cover_client() -> &'static reqwest::Client {
-    COVER_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(16)
-            .tcp_nodelay(true)
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 CloudLite/0.1")
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
 }
 
 fn fetch_semaphore() -> Arc<Semaphore> {
@@ -346,12 +577,38 @@ async fn download_and_cache(
 }
 
 async fn fetch_once(url: reqwest::Url) -> Result<CachedCover, AppError> {
-    let resp = cover_client()
-        .get(url)
-        .header(reqwest::header::REFERER, "https://music.163.com/")
-        .send()
-        .await
-        .map_err(|e| AppError::Protocol(format!("网络请求失败: {e}")))?;
+    let transport_kinds = net::ordered_transport_kinds().await;
+    let mut resp_opt: Option<reqwest::Response> = None;
+    let mut last_err = String::new();
+
+    for kind in &transport_kinds {
+        let Ok(client) = net::get_client(ClientRole::Cover, kind).await else {
+            continue;
+        };
+        match client
+            .get(url.clone())
+            .header(reqwest::header::REFERER, "https://music.163.com/")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                resp_opt = Some(r);
+                break;
+            }
+            Ok(r) => {
+                last_err = format!("状态码异常: {} ({})", r.status(), kind.label());
+            }
+            Err(e) => {
+                last_err = format!("{} ({})", format_reqwest_error(&e), kind.label());
+                if e.is_connect() || e.is_timeout() || e.is_request() {
+                    net::invalidate_proxy_probe().await;
+                    net::reset_client(ClientRole::Cover, kind).await;
+                }
+            }
+        }
+    }
+
+    let resp = resp_opt.ok_or_else(|| AppError::Protocol(format!("网络请求失败: {last_err}")))?;
 
     if !resp.status().is_success() {
         return Err(AppError::Protocol(format!("状态码异常: {}", resp.status())));
@@ -474,5 +731,15 @@ mod tests {
         assert_eq!(detect_mime(b"RIFF1234WEBPxxxx"), Some("image/webp"));
         assert_eq!(detect_mime(b"GIF89a\x01\x00"), Some("image/gif"));
         assert_eq!(detect_mime(b"<html>not an image</html>"), None);
+    }
+
+    #[test]
+    fn test_is_allowed_audio_url() {
+        assert!(is_allowed_audio_url("http://m8.music.126.net/20261210/demo.flac").is_ok());
+        assert!(is_allowed_audio_url("https://m703.music.126.net/20261210/demo.mp3").is_ok());
+        assert!(is_allowed_audio_url("http://127.0.0.1:8080/secret").is_err());
+        assert!(is_allowed_audio_url("http://localhost:1420/").is_err());
+        assert!(is_allowed_audio_url("http://192.168.1.1/test.mp3").is_err());
+        assert!(is_allowed_audio_url("file:///etc/passwd").is_err());
     }
 }

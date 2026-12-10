@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::error::AppError;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +13,7 @@ pub enum AudioBackendEvent {
     EndOfStream,
     StreamError(String),
     Spectrum(Vec<f32>),
+    DownloadCompleted(PathBuf),
 }
 
 pub trait AudioBackend: Send + Sync {

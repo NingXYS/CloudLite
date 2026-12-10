@@ -9,18 +9,19 @@ use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::models::{
-    AlbumDetail, AlbumSummary, ArtistAlbumsPage, ArtistDetail, ArtistSummary, CommentUser,
-    CommentsPage, DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, QrCreateResult,
-    QrPollResult, QrPollStatus, QualityLevel, RecommendedTrack, RepliedComment, SearchAlbumsResult,
-    SearchArtistsResult, SearchPlaylistItem, SearchPlaylistsResult, SearchResult, SongComment,
-    StreamInfo, Track, UserProfile,
+    AlbumDetail, AlbumSummary, ArtistAlbumsPage, ArtistDetail, ArtistSummary, ChorusSegment,
+    CommentUser, CommentsPage, DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary,
+    QrCreateResult, QrPollResult, QrPollStatus, QualityLevel, RecentPlayItem, RecommendedTrack,
+    RepliedComment, SearchAlbumsResult, SearchArtistsResult, SearchPlaylistItem,
+    SearchPlaylistsResult, SearchResult, SongComment, StreamInfo, Track, UserProfile,
 };
 use crate::protocol::client::{ClientProfile, EapiClient};
 use crate::protocol::lyric::parse_lyric_bundle;
 use crate::protocol::NcmProtocol;
 
 const MAIN_HOST: &str = "interface.music.163.com";
-const STREAM_HOST: &str = "interface3.music.163.com";
+const STREAM_HOST: &str = "interface.music.163.com";
+const CLIENTLOG_HOST: &str = "clientlog.music.163.com";
 
 pub struct NeteaseProtocol {
     client: EapiClient,
@@ -285,58 +286,96 @@ impl NcmProtocol for NeteaseProtocol {
             .map(|arr| arr.iter().filter_map(|x| x["id"].as_u64()).collect())
             .unwrap_or_default();
 
-        let chunks: Vec<Vec<u64>> = track_ids.chunks(400).map(|c| c.to_vec()).collect();
-        let semaphore = Arc::new(Semaphore::new(4));
-        let mut join_set = JoinSet::new();
+        // 优先复用 /api/v6/playlist/detail 已随包返回的完整曲目（普通 <=1000 首的歌单可省去全部二次请求）
+        let mut inline_priv_map: HashMap<u64, &Value> = HashMap::new();
+        if let Some(privs) = val["privileges"].as_array() {
+            for p in privs {
+                if let Some(id) = p["id"].as_u64() {
+                    inline_priv_map.insert(id, p);
+                }
+            }
+        }
+        let mut track_map: HashMap<u64, Track> = HashMap::new();
+        if let Some(inline_tracks) = pl["tracks"].as_array() {
+            track_map.reserve(inline_tracks.len());
+            for s in inline_tracks {
+                let id = s["id"].as_u64().unwrap_or(0);
+                if id > 0 {
+                    let priv_opt = inline_priv_map.get(&id).copied();
+                    track_map.insert(id, parse_track(s, priv_opt));
+                }
+            }
+        }
 
-        for (idx, chunk) in chunks.into_iter().enumerate() {
-            let client = self.client.clone();
-            let sem = Arc::clone(&semaphore);
-            join_set.spawn(async move {
-                let _permit = sem
-                    .acquire()
-                    .await
-                    .map_err(|e| AppError::Protocol(format!("并发信号量异常: {e}")))?;
-                let c_param: Vec<Value> = chunk.iter().map(|id| json!({ "id": id })).collect();
-                let c_str = serde_json::to_string(&c_param).unwrap_or_else(|_| "[]".to_string());
-                let (song_val, _) = client
-                    .eapi_post(
-                        MAIN_HOST,
-                        "/api/v3/song/detail",
-                        json!({ "c": c_str }),
-                        ClientProfile::Pc,
-                    )
-                    .await?;
+        // 仅拉取缺失的曲目（超大歌单按 1000 首/批并发 6 路，显著降低请求数与耗时）
+        let missing_ids: Vec<u64> = track_ids
+            .iter()
+            .copied()
+            .filter(|id| !track_map.contains_key(id))
+            .collect();
 
-                let mut priv_map: HashMap<u64, &Value> = HashMap::new();
-                if let Some(privs) = song_val["privileges"].as_array() {
-                    for p in privs {
-                        if let Some(id) = p["id"].as_u64() {
-                            priv_map.insert(id, p);
+        if !missing_ids.is_empty() {
+            let chunks: Vec<Vec<u64>> = missing_ids.chunks(1000).map(|c| c.to_vec()).collect();
+            let semaphore = Arc::new(Semaphore::new(6));
+            let mut join_set = JoinSet::new();
+
+            for chunk in chunks {
+                let client = self.client.clone();
+                let sem = Arc::clone(&semaphore);
+                join_set.spawn(async move {
+                    let _permit = sem
+                        .acquire()
+                        .await
+                        .map_err(|e| AppError::Protocol(format!("并发信号量异常: {e}")))?;
+                    let c_param: Vec<Value> = chunk.iter().map(|id| json!({ "id": id })).collect();
+                    let c_str =
+                        serde_json::to_string(&c_param).unwrap_or_else(|_| "[]".to_string());
+                    let (song_val, _) = client
+                        .eapi_post(
+                            MAIN_HOST,
+                            "/api/v3/song/detail",
+                            json!({ "c": c_str }),
+                            ClientProfile::Pc,
+                        )
+                        .await?;
+
+                    let mut priv_map: HashMap<u64, &Value> = HashMap::new();
+                    if let Some(privs) = song_val["privileges"].as_array() {
+                        for p in privs {
+                            if let Some(id) = p["id"].as_u64() {
+                                priv_map.insert(id, p);
+                            }
                         }
                     }
-                }
 
-                let mut part = Vec::with_capacity(chunk.len());
-                if let Some(songs) = song_val["songs"].as_array() {
-                    for s in songs {
-                        let id = s["id"].as_u64().unwrap_or(0);
-                        let priv_opt = priv_map.get(&id).copied();
-                        part.push(parse_track(s, priv_opt));
+                    let mut part = Vec::with_capacity(chunk.len());
+                    if let Some(songs) = song_val["songs"].as_array() {
+                        for s in songs {
+                            let id = s["id"].as_u64().unwrap_or(0);
+                            let priv_opt = priv_map.get(&id).copied();
+                            part.push(parse_track(s, priv_opt));
+                        }
                     }
+                    Ok::<Vec<Track>, AppError>(part)
+                });
+            }
+
+            while let Some(res) = join_set.join_next().await {
+                let part = res.map_err(|e| AppError::Protocol(format!("拉取歌单任务异常: {e}")))??;
+                for t in part {
+                    track_map.insert(t.id, t);
                 }
-                Ok::<(usize, Vec<Track>), AppError>((idx, part))
-            });
+            }
         }
 
-        let mut ordered_parts: Vec<(usize, Vec<Track>)> = Vec::new();
-        while let Some(res) = join_set.join_next().await {
-            let part = res.map_err(|e| AppError::Protocol(format!("拉取歌单任务异常: {e}")))??;
-            ordered_parts.push(part);
-        }
-        ordered_parts.sort_by_key(|(idx, _)| *idx);
-
-        let tracks: Vec<Track> = ordered_parts.into_iter().flat_map(|(_, p)| p).collect();
+        let tracks: Vec<Track> = if track_ids.is_empty() {
+            track_map.into_values().collect()
+        } else {
+            track_ids
+                .iter()
+                .filter_map(|id| track_map.remove(id))
+                .collect()
+        };
 
         Ok(PlaylistDetail {
             summary,
@@ -858,6 +897,104 @@ impl NcmProtocol for NeteaseProtocol {
         })
     }
 
+    async fn get_recent_songs(&self, limit: u32) -> Result<Vec<RecentPlayItem>, AppError> {
+        let (val, _) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/play-record/song/list",
+                json!({ "limit": limit.clamp(1, 300) }),
+                ClientProfile::Pc,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            return Err(AppError::Protocol(format!(
+                "获取最近播放失败: code={code}"
+            )));
+        }
+
+        let items = val["data"]["list"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        let song_val = if entry["data"].is_object() {
+                            &entry["data"]
+                        } else if entry["song"].is_object() {
+                            &entry["song"]
+                        } else {
+                            return None;
+                        };
+                        let track = parse_track(song_val, song_val.get("privilege"));
+                        if track.id == 0 {
+                            return None;
+                        }
+                        let played_at_ms = entry["playTime"]
+                            .as_i64()
+                            .or_else(|| entry["playTime"].as_u64().map(|v| v as i64))
+                            .unwrap_or(0);
+                        Some(RecentPlayItem {
+                            track,
+                            played_at_ms,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(items)
+    }
+
+    async fn report_song_start(&self, song_id: u64, source_id: u64) -> Result<(), AppError> {
+        let payload = build_weblog_startplay_payload(song_id, source_id);
+        let (val, _) = self
+            .client
+            .eapi_post_idempotent_connect_only(
+                CLIENTLOG_HOST,
+                "/api/feedback/weblog",
+                payload,
+                ClientProfile::MacOs,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            return Err(AppError::Protocol(format!(
+                "上报开始播放失败: code={code}, resp={val}"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn report_song_play(
+        &self,
+        song_id: u64,
+        source_id: u64,
+        played_secs: u64,
+        completed: bool,
+    ) -> Result<(), AppError> {
+        let payload = build_weblog_play_payload(song_id, source_id, played_secs, completed);
+        let (val, _) = self
+            .client
+            .eapi_post_idempotent_connect_only(
+                CLIENTLOG_HOST,
+                "/api/feedback/weblog",
+                payload,
+                ClientProfile::MacOs,
+            )
+            .await?;
+
+        let code = val["code"].as_i64().unwrap_or(-1);
+        if code != 200 {
+            return Err(AppError::Protocol(format!(
+                "上报听歌打卡失败: code={code}, resp={val}"
+            )));
+        }
+        Ok(())
+    }
+
     async fn get_song_lyric(&self, song_id: u64) -> Result<LyricData, AppError> {
         let v1_res = self
             .client
@@ -924,6 +1061,47 @@ impl NcmProtocol for NeteaseProtocol {
             raw_yromalrc,
             nolyric,
         ))
+    }
+
+    async fn get_song_chorus(&self, song_id: u64) -> Result<Vec<ChorusSegment>, AppError> {
+        let Ok((val, _)) = self
+            .client
+            .eapi_post(
+                MAIN_HOST,
+                "/api/song/chorus",
+                json!({ "ids": format!("[{song_id}]") }),
+                ClientProfile::Pc,
+            )
+            .await
+        else {
+            return Ok(Vec::new());
+        };
+
+        if val["code"].as_i64().unwrap_or(-1) != 200 {
+            return Ok(Vec::new());
+        }
+
+        let mut segments = Vec::new();
+        if let Some(arr) = val["chorus"].as_array() {
+            for item in arr {
+                let raw_start = item["startTime"].as_f64().unwrap_or(0.0);
+                let raw_end = item["endTime"].as_f64().unwrap_or(0.0);
+                if raw_start > 0.0 && raw_end > raw_start {
+                    // 网易云 /api/song/chorus 通常返回毫秒，兼容秒级值
+                    let (start_secs, end_secs) = if raw_end > 2000.0 {
+                        (raw_start / 1000.0, raw_end / 1000.0)
+                    } else {
+                        (raw_start, raw_end)
+                    };
+                    segments.push(ChorusSegment {
+                        start_secs,
+                        end_secs,
+                    });
+                }
+            }
+        }
+        segments.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+        Ok(segments)
     }
 
     async fn get_liked_song_ids(&self, uid: u64) -> Result<Vec<u64>, AppError> {
@@ -1382,6 +1560,55 @@ pub(crate) fn extract_preview_tracks_from_detail(val: &Value, limit: usize) -> V
         .unwrap_or_default()
 }
 
+fn build_weblog_startplay_payload(song_id: u64, source_id: u64) -> Value {
+    let source_str = if source_id > 0 {
+        source_id.to_string()
+    } else {
+        String::new()
+    };
+    let logs = json!([{
+        "action": "startplay",
+        "json": {
+            "id": song_id,
+            "type": "song",
+            "sourceId": source_str,
+            "source": "list",
+            "mainsite": 1,
+            "content": format!("id={song_id}")
+        }
+    }]);
+    json!({ "logs": logs.to_string() })
+}
+
+fn build_weblog_play_payload(
+    song_id: u64,
+    source_id: u64,
+    played_secs: u64,
+    completed: bool,
+) -> Value {
+    let source_str = if source_id > 0 {
+        source_id.to_string()
+    } else {
+        String::new()
+    };
+    let logs = json!([{
+        "action": "play",
+        "json": {
+            "download": 0,
+            "end": if completed { "playend" } else { "ui" },
+            "id": song_id,
+            "sourceId": source_str,
+            "time": played_secs.max(1),
+            "type": "song",
+            "wifi": 0,
+            "source": "list",
+            "mainsite": 1,
+            "content": format!("id={song_id}")
+        }
+    }]);
+    json!({ "logs": logs.to_string() })
+}
+
 fn parse_track(s: &Value, priv_val: Option<&Value>) -> Track {
     let id = s["id"].as_u64().unwrap_or(0);
     let mut artists = Vec::new();
@@ -1715,5 +1942,23 @@ mod tests {
         assert_eq!(tracks[0].max_quality.as_deref(), Some("hires"));
         assert!(tracks[0].available);
         assert!(!tracks[1].available);
+    }
+
+    #[test]
+    fn test_build_weblog_scrobble_payloads() {
+        let start = build_weblog_startplay_payload(123456, 789);
+        let start_logs: Value = serde_json::from_str(start["logs"].as_str().unwrap()).unwrap();
+        assert_eq!(start_logs[0]["action"], "startplay");
+        assert_eq!(start_logs[0]["json"]["id"], 123456);
+        assert_eq!(start_logs[0]["json"]["sourceId"], "789");
+        assert_eq!(start_logs[0]["json"]["type"], "song");
+
+        let play = build_weblog_play_payload(123456, 0, 215, true);
+        let play_logs: Value = serde_json::from_str(play["logs"].as_str().unwrap()).unwrap();
+        assert_eq!(play_logs[0]["action"], "play");
+        assert_eq!(play_logs[0]["json"]["id"], 123456);
+        assert_eq!(play_logs[0]["json"]["sourceId"], "");
+        assert_eq!(play_logs[0]["json"]["time"], 215);
+        assert_eq!(play_logs[0]["json"]["end"], "playend");
     }
 }

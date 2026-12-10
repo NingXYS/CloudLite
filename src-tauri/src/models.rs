@@ -308,6 +308,19 @@ pub struct LikeChangedPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChorusSegment {
+    pub start_secs: f64,
+    pub end_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackWaveform {
+    pub song_id: u64,
+    pub peaks: Vec<f32>,
+    pub chorus: Vec<ChorusSegment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecommendedTrack {
     pub track: Track,
     pub reason: Option<String>,
@@ -318,6 +331,12 @@ pub struct DailyRecommendResult {
     pub day_key: String,
     pub tracks: Vec<RecommendedTrack>,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentPlayItem {
+    pub track: Track,
+    pub played_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

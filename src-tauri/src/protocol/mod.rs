@@ -2,6 +2,7 @@ pub mod client;
 pub mod crypto;
 pub mod endpoints;
 pub mod lyric;
+pub mod net;
 
 use std::collections::HashMap;
 
@@ -9,10 +10,10 @@ use async_trait::async_trait;
 
 use crate::error::AppError;
 use crate::models::{
-    AlbumDetail, ArtistAlbumsPage, ArtistDetail, CommentsPage, DailyRecommendResult, LyricData,
-    PlaylistDetail, PlaylistSummary, QrCreateResult, QrPollResult, QualityLevel,
-    SearchAlbumsResult, SearchArtistsResult, SearchPlaylistsResult, SearchResult, SongComment,
-    StreamInfo, Track, UserProfile,
+    AlbumDetail, ArtistAlbumsPage, ArtistDetail, ChorusSegment, CommentsPage, DailyRecommendResult,
+    LyricData, PlaylistDetail, PlaylistSummary, QrCreateResult, QrPollResult, QualityLevel,
+    RecentPlayItem, SearchAlbumsResult, SearchArtistsResult, SearchPlaylistsResult, SearchResult,
+    SongComment, StreamInfo, Track, UserProfile,
 };
 
 #[async_trait]
@@ -76,7 +77,17 @@ pub trait NcmProtocol: Send + Sync {
     ) -> Result<Option<StreamInfo>, AppError>;
 
     async fn get_daily_recommend(&self) -> Result<DailyRecommendResult, AppError>;
+    async fn get_recent_songs(&self, limit: u32) -> Result<Vec<RecentPlayItem>, AppError>;
+    async fn report_song_start(&self, song_id: u64, source_id: u64) -> Result<(), AppError>;
+    async fn report_song_play(
+        &self,
+        song_id: u64,
+        source_id: u64,
+        played_secs: u64,
+        completed: bool,
+    ) -> Result<(), AppError>;
     async fn get_song_lyric(&self, song_id: u64) -> Result<LyricData, AppError>;
+    async fn get_song_chorus(&self, song_id: u64) -> Result<Vec<ChorusSegment>, AppError>;
     async fn get_liked_song_ids(&self, uid: u64) -> Result<Vec<u64>, AppError>;
     async fn set_song_like(&self, song_id: u64, like: bool) -> Result<(), AppError>;
 

@@ -4,10 +4,13 @@ use std::path::PathBuf;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, Track};
+use crate::models::{
+    DailyRecommendResult, LyricData, PlaylistDetail, PlaylistSummary, Track, TrackWaveform,
+};
 use crate::storage::cache_dir;
 
-const PLAYLIST_CACHE_TTL_SECS: i64 = 1800; // 30 分钟
+const PLAYLIST_CACHE_TTL_SECS: i64 = 2 * 3600; // 2 小时（支持手动刷新覆盖）
+const PLAYLIST_PREVIEW_CACHE_TTL_SECS: i64 = 6 * 3600; // 6 小时
 const LYRIC_CACHE_TTL_SECS: i64 = 7 * 24 * 3600; // 7 天
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -94,9 +97,16 @@ pub fn load_playlist_preview_cache(playlist_id: u64) -> Option<Vec<Track>> {
     let path = playlist_preview_path(playlist_id);
     let content = fs::read_to_string(path).ok()?;
     let cached: CachedPlaylistPreview = serde_json::from_str(&content).ok()?;
-    if Utc::now().timestamp() - cached.updated_at > PLAYLIST_CACHE_TTL_SECS {
+    if Utc::now().timestamp() - cached.updated_at > PLAYLIST_PREVIEW_CACHE_TTL_SECS {
         return None;
     }
+    Some(cached.tracks)
+}
+
+pub fn load_playlist_preview_cache_stale(playlist_id: u64) -> Option<Vec<Track>> {
+    let path = playlist_preview_path(playlist_id);
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedPlaylistPreview = serde_json::from_str(&content).ok()?;
     Some(cached.tracks)
 }
 
@@ -249,4 +259,40 @@ pub fn save_liked_ids_cache(uid: u64, ids: &[u64]) {
 
 pub fn invalidate_liked_ids_cache(uid: u64) {
     let _ = fs::remove_file(cache_dir().join(format!("liked_ids_{uid}.json")));
+}
+
+const WAVEFORM_CACHE_VERSION: u8 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedWaveform {
+    #[serde(default)]
+    version: u8,
+    data: TrackWaveform,
+}
+
+pub fn load_waveform_cache(song_id: u64) -> Option<TrackWaveform> {
+    let path = cache_dir().join("waveforms").join(format!("{song_id}.json"));
+    let content = fs::read_to_string(path).ok()?;
+    let cached: CachedWaveform = serde_json::from_str(&content).ok()?;
+    if cached.version < WAVEFORM_CACHE_VERSION || cached.data.peaks.is_empty() {
+        return None;
+    }
+    Some(cached.data)
+}
+
+pub fn save_waveform_cache(data: &TrackWaveform) {
+    if data.peaks.is_empty() {
+        return;
+    }
+    let dir = cache_dir().join("waveforms");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let payload = CachedWaveform {
+        version: WAVEFORM_CACHE_VERSION,
+        data: data.clone(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = fs::write(dir.join(format!("{}.json", data.song_id)), json);
+    }
 }
