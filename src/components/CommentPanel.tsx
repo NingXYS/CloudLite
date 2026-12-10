@@ -173,7 +173,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
         className={`rounded-2xl p-3.5 transition ${
           dark
             ? "border hover:bg-white/[0.09]"
-            : "hover:bg-black/[0.03]"
+            : "hover:bg-[var(--cl-row-hover)]"
         }`}
       >
         <div className="flex items-start gap-2.5">
@@ -188,13 +188,13 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
               <span
-                className={`truncate text-xs font-semibold ${dark ? "" : "text-[#18181B]"}`}
+                className={`truncate text-xs font-semibold ${dark ? "" : "text-[var(--cl-ink)]"}`}
                 style={dark ? { color: "var(--np-fg)" } : undefined}
               >
                 {c.user.nickname}
               </span>
               <span
-                className={`shrink-0 text-[10px] ${dark ? "" : "text-zinc-400"}`}
+                className={`shrink-0 text-[10px] ${dark ? "" : "text-[var(--cl-silver)]"}`}
                 style={dark ? { color: "var(--np-idle)" } : undefined}
               >
                 {formatCommentTime(c)}
@@ -204,7 +204,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
 
             <p
               className={`mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed ${
-                dark ? "" : "text-[#18181B]"
+                dark ? "" : "text-[var(--cl-ink)]"
               }`}
               style={dark ? { color: "var(--np-fg)", opacity: 0.92 } : undefined}
             >
@@ -223,11 +223,11 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
                     : undefined
                 }
                 className={`mt-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] ${
-                  dark ? "" : "border-zinc-200/70 bg-black/[0.03] text-zinc-600"
+                  dark ? "" : "border-[var(--cl-hairline)] bg-[var(--cl-veil)] text-[var(--cl-muted)]"
                 }`}
               >
                 <span
-                  className={`font-medium ${dark ? "" : "text-zinc-700"}`}
+                  className={`font-medium ${dark ? "" : "text-[var(--cl-ink)]"}`}
                   style={dark ? { color: "var(--np-fg)" } : undefined}
                 >
                   @{c.be_replied.user.nickname}：
@@ -240,7 +240,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
 
             <div
               className={`mt-2 flex items-center gap-3 text-[11px] ${
-                dark ? "" : "text-zinc-500"
+                dark ? "" : "text-[var(--cl-muted)]"
               }`}
               style={dark ? { color: "var(--np-muted)" } : undefined}
             >
@@ -249,10 +249,10 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
                 onClick={() => void handleToggleLike(c)}
                 className={`inline-flex items-center gap-1 transition active:scale-90 ${
                   c.liked
-                    ? "font-semibold text-[#FB7185]"
+                    ? "font-semibold text-[var(--cl-primary)]"
                     : dark
                       ? "hover:opacity-100 opacity-80"
-                      : "hover:text-[#18181B]"
+                      : "hover:text-[var(--cl-ink)]"
                 }`}
               >
                 <ThumbsUp className={`h-3 w-3 ${c.liked ? "fill-current" : ""}`} />
@@ -264,7 +264,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
               <button
                 type="button"
                 onClick={() => setReplyTarget(c)}
-                className={dark ? "opacity-80 hover:opacity-100" : "hover:text-[#2563EB]"}
+                className={dark ? "opacity-80 hover:opacity-100" : "hover:text-[var(--cl-primary)]"}
               >
                 回复
               </button>
@@ -389,7 +389,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
                   className={
                     dark
                       ? "np-glass-btn rounded-full px-4 py-1.5 text-xs font-medium disabled:opacity-50"
-                      : "rounded-full border border-[#E6E8EC] bg-white/80 px-4 py-1.5 text-xs font-medium text-zinc-700 hover:bg-white disabled:opacity-50"
+                      : "liquid-glass-pill rounded-full px-4 py-1.5 text-xs font-medium text-[var(--cl-ink)] disabled:opacity-50"
                   }
                 >
                   {loadingMore ? "加载中..." : "加载更多评论"}
@@ -414,7 +414,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
         className={`shrink-0 border-t px-3 pt-2.5 ${
           dark
             ? "rounded-2xl pb-3 backdrop-blur-xl"
-            : "border-[#E6E8EC]/80 bg-white/75 pb-24"
+            : "border-[var(--cl-hairline)] bg-[var(--cl-glass-card-bg)] pb-3"
         }`}
       >
         {replyTarget && (
@@ -428,7 +428,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
                 : undefined
             }
             className={`mb-1.5 flex items-center justify-between rounded-lg px-2.5 py-1 text-[11px] ${
-              dark ? "" : "bg-blue-50 text-[#2563EB]"
+              dark ? "" : "bg-[var(--cl-primary-soft)] text-[var(--cl-primary)]"
             }`}
           >
             <span className="truncate">回复 @{replyTarget.user.nickname}</span>
@@ -470,12 +470,12 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
             className={
               dark
                 ? "min-h-[52px] flex-1 resize-none rounded-xl border px-3 py-2 text-xs placeholder:text-white/40 outline-none focus:border-white/35"
-                : "min-h-[52px] flex-1 resize-none rounded-xl border border-[#E6E8EC] bg-white/90 px-3 py-2 text-xs text-[#18181B] placeholder-zinc-400 outline-none focus:border-[#2563EB]/50 focus:ring-2 focus:ring-[#2563EB]/10"
+                : "glass-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs placeholder-[var(--cl-silver)] outline-none"
             }
           />
           <div className="flex flex-col items-end gap-1">
             <span
-              className={`font-mono-num text-[10px] ${dark ? "" : "text-zinc-400"}`}
+              className={`font-mono-num text-[10px] ${dark ? "" : "text-[var(--cl-silver)]"}`}
               style={dark ? { color: "var(--np-idle)" } : undefined}
             >
               {draft.length}/140
@@ -494,7 +494,7 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
               className={
                 dark
                   ? "inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-semibold transition active:scale-95 disabled:opacity-45"
-                  : "inline-flex h-8 items-center gap-1 rounded-xl bg-[#2563EB] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#1D4ED8] active:scale-95 disabled:opacity-50"
+                  : "glass-cta inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-medium disabled:opacity-50"
               }
             >
               {submitting ? (

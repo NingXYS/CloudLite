@@ -18,12 +18,14 @@ import type {
   QrCreateResult,
   QrPollResult,
   QualityLevel,
+  RecentPlayItem,
   SearchAlbumsResult,
   SearchArtistsResult,
   SearchPlaylistsResult,
   SearchResult,
   SongComment,
   Track,
+  TrackWaveform,
 } from "../types";
 
 export const api = {
@@ -41,6 +43,11 @@ export const api = {
     invoke<Track[]>("library_get_playlist_preview", { playlistId, limit }),
   getDailyRecommend: (forceRefresh = false) =>
     invoke<DailyRecommendResult>("library_get_daily_recommend", { forceRefresh }),
+  getRecentPlays: (syncCloud = false) =>
+    invoke<RecentPlayItem[]>("library_get_recent_plays", { syncCloud }),
+  removeRecentPlay: (songId: number) =>
+    invoke<RecentPlayItem[]>("library_remove_recent_play", { songId }),
+  clearRecentPlays: () => invoke<void>("library_clear_recent_plays"),
   getSongLyric: (songId: number) =>
     invoke<LyricData>("library_get_song_lyric", { songId }),
   getLikedIds: () => invoke<number[]>("library_get_liked_ids"),
@@ -105,6 +112,7 @@ export const api = {
   setQuality: (level: QualityLevel) => invoke<void>("player_set_quality", { level }),
   setSpectrumEnabled: (enabled: boolean) =>
     invoke<void>("player_set_spectrum_enabled", { enabled }),
+  getPlayerWaveform: () => invoke<TrackWaveform | null>("player_get_waveform"),
 };
 
 export const events = {
@@ -116,8 +124,12 @@ export const events = {
     listen<NoticePayload>("player:notice", (e) => cb(e.payload)),
   onPlayerSpectrum: (cb: (bars: number[]) => void): Promise<UnlistenFn> =>
     listen<number[]>("player:spectrum", (e) => cb(e.payload)),
+  onPlayerWaveform: (cb: (waveform: TrackWaveform) => void): Promise<UnlistenFn> =>
+    listen<TrackWaveform>("player:waveform", (e) => cb(e.payload)),
   onAuthStateChanged: (cb: (auth: AuthState) => void): Promise<UnlistenFn> =>
     listen<AuthState>("auth:state-changed", (e) => cb(e.payload)),
   onLibraryLikeChanged: (cb: (payload: LikeChangedPayload) => void): Promise<UnlistenFn> =>
     listen<LikeChangedPayload>("library:like-changed", (e) => cb(e.payload)),
+  onLibraryRecentChanged: (cb: (items: RecentPlayItem[]) => void): Promise<UnlistenFn> =>
+    listen<RecentPlayItem[]>("library:recent-changed", (e) => cb(e.payload)),
 };

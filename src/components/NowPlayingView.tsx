@@ -116,6 +116,7 @@ function formatTimePadded(secs: number): string {
 }
 
 function ImmersiveTimeline({
+  trackId,
   isPlaying,
   active,
   showSpectrum,
@@ -123,6 +124,7 @@ function ImmersiveTimeline({
   qualityLabel,
   isTrial,
 }: {
+  trackId: number;
   isPlaying: boolean;
   active: boolean;
   showSpectrum: boolean;
@@ -140,6 +142,7 @@ function ImmersiveTimeline({
     <div className="w-full space-y-0.5">
       {showSpectrum ? (
         <SpectrumProgressBar
+          trackId={trackId}
           value={progress.position_secs}
           max={maxSecs}
           isPlaying={isPlaying}
@@ -798,16 +801,25 @@ export function NowPlayingView() {
 
   useEffect(() => cleanupTransition, [cleanupTransition]);
 
-  // 按需启停 GStreamer 实时频谱分析：仅在播放页打开且开关开启时推送，收起即停零开销
+  // 仅当沉浸式全屏播放页打开、用户开启音波开关且窗口可见时启用后端实时 FFT 频谱，离开或隐藏时自动关闭以零额外开销
   useEffect(() => {
-    const activeSpectrum = rendered && !isClosing && prefs.showSpectrum;
-    void api.setSpectrumEnabled(activeSpectrum);
+    const syncSpectrum = () => {
+      const visible = document.visibilityState !== "hidden";
+      const shouldEnable = rendered && !isClosing && prefs.showSpectrum && visible;
+      void api.setSpectrumEnabled(shouldEnable);
+    };
+    syncSpectrum();
+    document.addEventListener("visibilitychange", syncSpectrum);
     return () => {
-      if (activeSpectrum) {
-        void api.setSpectrumEnabled(false);
-      }
+      document.removeEventListener("visibilitychange", syncSpectrum);
     };
   }, [rendered, isClosing, prefs.showSpectrum]);
+
+  useEffect(() => {
+    return () => {
+      void api.setSpectrumEnabled(false);
+    };
+  }, []);
 
   if (!rendered || !track) return null;
 
@@ -1083,10 +1095,10 @@ export function NowPlayingView() {
                     <label className="flex cursor-pointer items-center justify-between gap-2">
                       <div>
                         <div className="font-medium" style={{ color: "var(--np-fg)" }}>
-                          实时频谱音波
+                          全曲山峰音波
                         </div>
                         <div className="text-[10px]" style={{ color: "var(--np-muted)" }}>
-                          GStreamer 真实多频段旋律跃动
+                          全曲真实响度起伏与副歌高潮点
                         </div>
                       </div>
                       <button
@@ -1289,8 +1301,9 @@ export function NowPlayingView() {
               </div>
             </div>
 
-            {/* 进度条 + GStreamer 实时频谱音波（左：已播时长，右：总时长） */}
+            {/* 进度条 + 全曲响度山峰音波与副歌点（左：已播时长，右：总时长） */}
             <ImmersiveTimeline
+              trackId={track.id}
               isPlaying={isPlaying}
               active={rendered && !isClosing}
               showSpectrum={prefs.showSpectrum}

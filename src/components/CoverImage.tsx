@@ -134,7 +134,7 @@ export function CoverImage({
       <div
         aria-hidden={ariaHidden}
         style={style}
-        className={`flex items-center justify-center bg-zinc-100 text-zinc-300 ${
+        className={`flex items-center justify-center bg-black/[0.04] text-[var(--cl-silver)] dark:bg-white/[0.08] ${
           placeholderClassName ?? className
         }`}
       >
@@ -152,7 +152,7 @@ export function CoverImage({
       <div
         aria-hidden={ariaHidden}
         style={style}
-        className={`bg-zinc-200/35 ${placeholderClassName}`}
+        className={`bg-black/[0.05] dark:bg-white/[0.08] ${placeholderClassName}`}
       />
     );
   }
@@ -182,6 +182,8 @@ export function CoverImage({
     }
   };
 
+  const hasCustomTransition = /\btransition(?:-[\w[\],]+)?\b/.test(className);
+  const transitionClass = hasCustomTransition ? "" : "transition-opacity duration-150";
   const visibilityClass = loaded ? "" : "opacity-0";
 
   return (
@@ -197,7 +199,7 @@ export function CoverImage({
       style={style}
       onLoad={handleLoad}
       onError={handleError}
-      className={`${className} transition-opacity duration-150 ${visibilityClass}`.trim()}
+      className={`${className} ${transitionClass} ${visibilityClass}`.trim()}
     />
   );
 }

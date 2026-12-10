@@ -38,23 +38,23 @@ export function DailyRecommendView() {
   const weekday = weekdays[now.getDay()];
 
   return (
-    <main className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3">
-      <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
-        <div className="mb-6 flex items-center justify-between">
+    <main className="flex-1 overflow-y-auto px-6 pb-6 pt-6 scroll-pb-6 scroll-pt-4">
+      <div>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <div className="flex h-18 w-18 shrink-0 flex-col items-center justify-center rounded-[20px] border border-[#E02D3E]/15 bg-gradient-to-br from-[#FFF1F2] to-white shadow-xs">
-              <span className="text-[11px] font-semibold text-[#E02D3E]">
+            <div className="glass-card flex h-20 w-20 shrink-0 flex-col items-center justify-center rounded-[22px] border border-[var(--cl-primary-border)]">
+              <span className="text-[11px] font-semibold text-[var(--cl-primary)]">
                 {month}月
               </span>
-              <span className="font-mono-num text-2xl font-bold leading-tight text-[#18181B]">
+              <span className="font-mono-num text-3xl font-bold leading-tight text-[var(--cl-ink)]">
                 {day}
               </span>
             </div>
             <div>
-              <h2 className="text-2xl font-bold tracking-tight text-[#18181B]">
+              <h2 className="text-2xl font-bold tracking-tight text-[var(--cl-ink)]">
                 每日歌曲推荐
               </h2>
-              <p className="mt-1 text-xs text-[#6B7280]">
+              <p className="mt-1 text-xs text-[var(--cl-muted)]">
                 {weekday} · 根据你的音乐口味生成，每天 06:00 更新
               </p>
             </div>
@@ -64,7 +64,7 @@ export function DailyRecommendView() {
             <button
               onClick={() => void loadDailyRecommend(true)}
               disabled={loadingDaily}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E8EC] bg-[#F8F9FB] px-4 py-2 text-xs font-medium text-zinc-700 transition hover:bg-[#ECEEF2] active:scale-[0.97] disabled:opacity-50"
+              className="liquid-glass-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium text-[var(--cl-ink)] transition active:scale-[0.97] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingDaily ? "animate-spin" : ""}`} />
               刷新
@@ -72,7 +72,7 @@ export function DailyRecommendView() {
             {tracks.length > 0 && (
               <button
                 onClick={() => void api.playPlaylist(tracks, 0)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#E02D3E] px-5 py-2 text-xs font-semibold text-white shadow-md shadow-[#E02D3E]/25 transition hover:bg-[#c82333] active:scale-[0.97]"
+                className="glass-cta inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
                 播放全部
@@ -82,12 +82,12 @@ export function DailyRecommendView() {
         </div>
 
         {error && (
-          <div className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600">
+          <div className="mb-4 flex items-center justify-between rounded-2xl border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-4 py-3 text-xs text-[var(--cl-primary)]">
             <span>{error}</span>
             <button
               type="button"
               onClick={() => void loadDailyRecommend(true)}
-              className="ml-3 shrink-0 rounded-lg bg-white px-2.5 py-1 font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+              className="liquid-glass-pill ml-3 shrink-0 rounded-full px-3 py-1 font-medium text-[var(--cl-primary)]"
             >
               重试
             </button>
@@ -95,11 +95,11 @@ export function DailyRecommendView() {
         )}
 
         {loadingDaily && items.length === 0 ? (
-          <div className="py-16 text-center text-xs text-zinc-400">
+          <div className="py-16 text-center text-xs text-[var(--cl-silver)]">
             正在生成今日推荐...
           </div>
         ) : items.length === 0 ? (
-          <div className="py-16 text-center text-xs text-zinc-400">
+          <div className="py-16 text-center text-xs text-[var(--cl-silver)]">
             暂无每日推荐内容
           </div>
         ) : (
@@ -120,32 +120,36 @@ export function DailyRecommendView() {
                       onPlay: () => void api.playPlaylist(tracks, idx),
                     });
                   }}
-                  className={`group flex h-14 select-none items-center justify-between rounded-xl px-3 transition-colors ${
-                    isCurrent ? "bg-blue-50/80" : "hover:bg-[#F3F4F6]/80"
+                  className={`group flex h-14 select-none items-center justify-between rounded-[14px] px-3 transition-colors ${
+                    isCurrent
+                      ? "glass-nav-active"
+                      : "border border-transparent hover:bg-[var(--cl-row-hover)]"
                   } ${!track.available ? "opacity-45" : ""}`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-zinc-400">
+                    <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-[var(--cl-silver)]">
                       {isCurrent ? <EqualizerBars playing={isPlaying} /> : idx + 1}
                     </span>
                     <CoverImage
                       src={track.cover_url}
                       size={80}
                       alt={track.name}
-                      className="h-9 w-9 shrink-0 rounded-lg object-cover"
-                      placeholderClassName="h-9 w-9 shrink-0 rounded-lg"
+                      className="h-9 w-9 shrink-0 rounded-[10px] object-cover ring-1 ring-black/[0.06] dark:ring-white/10"
+                      placeholderClassName="h-9 w-9 shrink-0 rounded-[10px]"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span
                           className={`truncate text-[13px] font-medium ${
-                            isCurrent ? "text-[#2563EB]" : "text-[#18181B]"
+                            isCurrent
+                              ? "font-semibold text-[var(--cl-primary)]"
+                              : "text-[var(--cl-ink)]"
                           }`}
                         >
                           {track.name}
                         </span>
                         {reason && (
-                          <span className="shrink-0 rounded-md bg-[#FFF1F2] px-1.5 py-0.5 text-[10px] font-medium text-[#E02D3E]">
+                          <span className="shrink-0 rounded-full border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--cl-primary)]">
                             {reason}
                           </span>
                         )}
@@ -160,8 +164,8 @@ export function DailyRecommendView() {
                       title={isLiked ? "取消喜欢" : "喜欢"}
                       className={`rounded-lg p-1.5 transition active:scale-90 ${
                         isLiked
-                          ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-                          : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
+                          ? "text-[var(--cl-primary)] hover:bg-[var(--cl-primary-soft)]"
+                          : "opacity-0 text-[var(--cl-silver)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-white/10"
                       }`}
                     >
                       <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
@@ -170,40 +174,40 @@ export function DailyRecommendView() {
                       <button
                         onClick={() => void api.playPlaylist(tracks, idx)}
                         title="播放"
-                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+                        className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
                       </button>
                       <button
                         onClick={() => void api.enqueueNext(track)}
                         title="下一首播放"
-                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+                        className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => void api.enqueueTail(track)}
                         title="加入播放队列"
-                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+                        className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                       >
                         <ListPlus className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => openCollectModal([track])}
                         title="收藏到歌单"
-                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+                        className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
                       >
                         <FolderPlus className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => openCommentDrawer(track)}
                         title="查看评论"
-                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+                        className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
                       >
                         <MessageSquare className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <span className="font-mono-num w-12 text-right text-xs text-zinc-400">
+                    <span className="font-mono-num w-12 text-right text-xs text-[var(--cl-silver)]">
                       {formatDuration(track.duration_ms)}
                     </span>
                   </div>

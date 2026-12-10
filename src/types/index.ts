@@ -179,6 +179,17 @@ export interface LikeChangedPayload {
   liked: boolean;
 }
 
+export interface ChorusSegment {
+  start_secs: number;
+  end_secs: number;
+}
+
+export interface TrackWaveform {
+  song_id: number;
+  peaks: number[];
+  chorus: ChorusSegment[];
+}
+
 export interface RecommendedTrack {
   track: Track;
   reason: string | null;
@@ -188,6 +199,11 @@ export interface DailyRecommendResult {
   day_key: string;
   tracks: RecommendedTrack[];
   updated_at: number;
+}
+
+export interface RecentPlayItem {
+  track: Track;
+  played_at_ms: number;
 }
 
 export interface LyricWord {

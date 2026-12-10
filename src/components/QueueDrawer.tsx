@@ -51,9 +51,9 @@ export function QueueDrawer() {
   const visibleItems = queue.slice(startIdx, endIdx);
 
   return (
-    <aside className="liquid-glass-popover my-2 mr-4 flex w-80 shrink-0 flex-col rounded-[24px]">
-      <div className="flex h-12 items-center justify-between border-b border-[#E6E8EC]/80 px-4">
-        <span className="text-xs font-semibold text-[#18181B]">
+    <aside className="glass-island flex w-80 shrink-0 flex-col overflow-hidden rounded-[24px]">
+      <div className="flex h-12 items-center justify-between border-b border-[var(--cl-hairline)] px-4">
+        <span className="text-xs font-semibold text-[var(--cl-ink)]">
           播放队列 ({queue.length})
         </span>
         <div className="flex items-center gap-1">
@@ -61,14 +61,14 @@ export function QueueDrawer() {
             <button
               onClick={() => void api.clearQueue()}
               title="清空队列"
-              className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-[#E02D3E]"
+              className="rounded-lg p-1 text-[var(--cl-silver)] transition hover:bg-[var(--cl-primary-soft)] hover:text-[var(--cl-primary)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
           <button
             onClick={() => setQueueOpen(false)}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-[#18181B]"
+            className="rounded-lg p-1 text-[var(--cl-silver)] transition hover:bg-black/[0.05] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
           >
             <X className="h-4 w-4" />
           </button>
@@ -78,10 +78,10 @@ export function QueueDrawer() {
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto p-2 pb-28 scroll-pb-28 scroll-pt-2"
+        className="flex-1 overflow-y-auto p-2 pb-4 scroll-pb-4 scroll-pt-2"
       >
         {queue.length === 0 ? (
-          <div className="py-12 text-center text-xs text-zinc-400">
+          <div className="py-12 text-center text-xs text-[var(--cl-silver)]">
             队列为空
           </div>
         ) : (
@@ -95,25 +95,29 @@ export function QueueDrawer() {
                     key={`${track.id}-${idx}`}
                     style={{ height: QUEUE_ROW_HEIGHT }}
                     onDoubleClick={() => void api.playPlaylist(queue, idx)}
-                    className={`group flex select-none items-center justify-between rounded-xl px-2.5 ${
-                      active ? "bg-blue-500/10" : "hover:bg-black/[0.04]"
+                    className={`group flex select-none items-center justify-between rounded-[14px] px-2.5 transition-colors ${
+                      active
+                        ? "glass-nav-active"
+                        : "border border-transparent hover:bg-[var(--cl-row-hover)]"
                     }`}
                   >
                     <div className="min-w-0 flex-1">
                       <div
                         className={`truncate text-xs font-medium ${
-                          active ? "text-[#2563EB]" : "text-[#18181B]"
+                          active
+                            ? "font-semibold text-[var(--cl-primary)]"
+                            : "text-[var(--cl-ink)]"
                         }`}
                       >
                         {track.name}
                       </div>
-                      <div className="truncate text-[11px] text-[#6B7280]">
+                      <div className="truncate text-[11px] text-[var(--cl-muted)]">
                         {track.artists.join(" / ")}
                       </div>
                     </div>
                     <button
                       onClick={() => void api.removeQueueItem(idx)}
-                      className="ml-2 hidden rounded p-1 text-zinc-400 hover:text-[#E02D3E] group-hover:block"
+                      className="ml-2 hidden rounded p-1 text-[var(--cl-silver)] hover:text-[var(--cl-primary)] group-hover:block"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>

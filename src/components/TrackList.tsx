@@ -106,14 +106,14 @@ const TrackRow = memo(function TrackRow({
       onContextMenu={(e) => {
         if (!manageMode) onContextMenu(e, track, idx);
       }}
-      className={`group relative flex select-none items-center justify-between rounded-xl px-3 transition-colors ${
-        isDragOver ? "border-t-2 border-[#2563EB]" : ""
+      className={`group relative flex select-none items-center justify-between rounded-[14px] px-3 transition-colors ${
+        isDragOver ? "border-t-2 border-[var(--cl-primary)]" : ""
       } ${
         selected
-          ? "bg-blue-50/70"
+          ? "bg-[var(--cl-primary-soft)]"
           : isCurrent
-          ? "bg-blue-50/80"
-          : "hover:bg-[#F3F4F6]/80"
+          ? "glass-nav-active"
+          : "border border-transparent hover:bg-[var(--cl-row-hover)]"
       } ${!track.available ? "opacity-45" : ""}`}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -123,17 +123,17 @@ const TrackRow = memo(function TrackRow({
               type="checkbox"
               checked={selected}
               onChange={() => onToggleSelect(track.id)}
-              className="h-3.5 w-3.5 cursor-pointer rounded border-zinc-300 text-[#2563EB]"
+              className="h-3.5 w-3.5 cursor-pointer rounded border-zinc-300 accent-[var(--cl-primary)]"
             />
             <span
               title="拖拽调整排序"
-              className="cursor-grab text-zinc-400 hover:text-zinc-600 active:cursor-grabbing"
+              className="cursor-grab text-[var(--cl-silver)] hover:text-[var(--cl-ink)] active:cursor-grabbing"
             >
               <GripVertical className="h-4 w-4" />
             </span>
           </div>
         ) : (
-          <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-zinc-400">
+          <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-[var(--cl-silver)]">
             {isCurrent ? <EqualizerBars playing={isPlaying} /> : idx + 1}
           </span>
         )}
@@ -143,14 +143,14 @@ const TrackRow = memo(function TrackRow({
           size={80}
           alt={track.name}
           deferMs={idx < 24 ? 0 : 45}
-          className="h-9 w-9 shrink-0 rounded-lg object-cover"
-          placeholderClassName="h-9 w-9 shrink-0 rounded-lg"
+          className="h-9 w-9 shrink-0 rounded-[10px] object-cover ring-1 ring-black/[0.06] dark:ring-white/10"
+          placeholderClassName="h-9 w-9 shrink-0 rounded-[10px]"
         />
 
         <div className="min-w-0 flex-1">
           <div
             className={`truncate text-[13px] font-medium ${
-              isCurrent ? "text-[#2563EB]" : "text-[#18181B]"
+              isCurrent ? "font-semibold text-[var(--cl-primary)]" : "text-[var(--cl-ink)]"
             }`}
           >
             {track.name}
@@ -166,7 +166,7 @@ const TrackRow = memo(function TrackRow({
             disabled={idx === 0}
             onClick={() => onMoveToTop(idx)}
             title="置顶"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B] disabled:opacity-30"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] disabled:opacity-30 dark:hover:bg-white/10"
           >
             <ArrowUpToLine className="h-3.5 w-3.5" />
           </button>
@@ -175,7 +175,7 @@ const TrackRow = memo(function TrackRow({
             disabled={idx === 0}
             onClick={() => onMoveStep(idx, -1)}
             title="上移"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B] disabled:opacity-30"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] disabled:opacity-30 dark:hover:bg-white/10"
           >
             <ArrowUp className="h-3.5 w-3.5" />
           </button>
@@ -184,11 +184,11 @@ const TrackRow = memo(function TrackRow({
             disabled={idx >= totalCount - 1}
             onClick={() => onMoveStep(idx, 1)}
             title="下移"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B] disabled:opacity-30"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] disabled:opacity-30 dark:hover:bg-white/10"
           >
             <ArrowDown className="h-3.5 w-3.5" />
           </button>
-          <span className="font-mono-num ml-1 w-12 text-right text-xs text-zinc-400">
+          <span className="font-mono-num ml-1 w-12 text-right text-xs text-[var(--cl-silver)]">
             {formatDuration(track.duration_ms)}
           </span>
         </div>
@@ -199,8 +199,8 @@ const TrackRow = memo(function TrackRow({
             title={isLiked ? "取消喜欢" : "喜欢"}
             className={`rounded-lg p-1.5 transition active:scale-90 ${
               isLiked
-                ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-                : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
+                ? "text-[var(--cl-primary)] hover:bg-[var(--cl-primary-soft)]"
+                : "opacity-0 text-[var(--cl-silver)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-white/10"
             }`}
           >
             <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
@@ -209,35 +209,35 @@ const TrackRow = memo(function TrackRow({
             <button
               onClick={() => onPlay(track, idx)}
               title="播放"
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+              className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
             </button>
             <button
               onClick={() => void api.enqueueNext(track)}
               title="下一首播放"
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+              className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => void api.enqueueTail(track)}
               title="加入播放队列"
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+              className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
             >
               <ListPlus className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => onCollect(track)}
               title="收藏到歌单"
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+              className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => onComment(track)}
               title="查看评论"
-              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+              className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
             >
               <MessageSquare className="h-3.5 w-3.5" />
             </button>
@@ -245,13 +245,13 @@ const TrackRow = memo(function TrackRow({
               <button
                 onClick={() => onRemoveSingle(track)}
                 title="从歌单移除"
-                className="rounded-lg p-1.5 text-zinc-500 hover:bg-red-50 hover:text-[#E02D3E]"
+                className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-[var(--cl-primary-soft)] hover:text-[var(--cl-primary)]"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
-          <span className="font-mono-num w-12 text-right text-xs text-zinc-400">
+          <span className="font-mono-num w-12 text-right text-xs text-[var(--cl-silver)]">
             {formatDuration(track.duration_ms)}
           </span>
         </div>
@@ -541,9 +541,9 @@ export function TrackList() {
     <main
       ref={scrollRef}
       onScroll={handleScroll}
-      className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3"
+      className="flex-1 overflow-y-auto px-6 pb-6 pt-6 scroll-pb-6 scroll-pt-4"
     >
-      <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
+      <div>
         {/* 歌单 Hero 头图区 */}
         <div className="mb-6 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div className="flex items-center gap-5">
@@ -551,15 +551,22 @@ export function TrackList() {
               src={summary?.cover_url}
               size={260}
               alt={summary?.name ?? "歌单封面"}
-              className="h-28 w-28 shrink-0 rounded-[20px] object-cover shadow-md"
-              placeholderClassName="h-28 w-28 shrink-0 rounded-[20px]"
+              className="h-32 w-32 shrink-0 rounded-[22px] object-cover shadow-[0_12px_30px_rgba(15,23,42,0.16)] ring-1 ring-white/60 dark:ring-white/15"
+              placeholderClassName="h-32 w-32 shrink-0 rounded-[22px]"
             />
             <div>
-              <h2 className="text-2xl font-bold tracking-tight text-[#18181B]">
+              {summary && (
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="rounded-full border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--cl-primary)]">
+                    歌单
+                  </span>
+                </div>
+              )}
+              <h2 className="text-2xl font-bold tracking-tight text-[var(--cl-ink)]">
                 {summary?.name ?? "请选择歌单"}
               </h2>
               {summary && (
-                <p className="mt-1.5 text-xs text-[#6B7280]">
+                <p className="mt-1.5 text-xs text-[var(--cl-muted)]">
                   {summary.creator_name} · 共{" "}
                   <span className="font-mono-num">{displayTracks.length}</span> 首歌曲
                 </p>
@@ -568,7 +575,7 @@ export function TrackList() {
                 <div className="mt-4 flex flex-wrap items-center gap-2.5">
                   <button
                     onClick={() => void api.playPlaylist(tracks, 0)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[#2563EB] px-5 py-2 text-xs font-semibold text-white shadow-md shadow-blue-500/20 transition hover:bg-[#1D4ED8] active:scale-[0.97]"
+                    className="glass-cta inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
                     播放全部
@@ -579,10 +586,10 @@ export function TrackList() {
                       onClick={() =>
                         manageMode ? exitManageMode() : enterManageMode()
                       }
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-medium transition active:scale-[0.97] ${
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition active:scale-[0.97] ${
                         manageMode
-                          ? "border-[#2563EB]/30 bg-blue-50 text-[#2563EB]"
-                          : "border-[#E6E8EC] bg-[#F8F9FB] text-zinc-700 hover:bg-[#ECEEF2]"
+                          ? "glass-nav-active"
+                          : "liquid-glass-pill text-[var(--cl-ink)]"
                       }`}
                     >
                       <ListChecks className="h-3.5 w-3.5" />
@@ -600,10 +607,10 @@ export function TrackList() {
                           })
                           .finally(() => setSubscribing(false));
                       }}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-medium transition active:scale-[0.97] disabled:opacity-50 ${
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition active:scale-[0.97] disabled:opacity-50 ${
                         isSubscribed
-                          ? "border-[#E02D3E]/25 bg-[#FFF1F2] text-[#E02D3E]"
-                          : "border-[#E6E8EC] bg-[#F8F9FB] text-zinc-700 hover:bg-[#ECEEF2]"
+                          ? "glass-nav-active"
+                          : "liquid-glass-pill text-[var(--cl-ink)]"
                       }`}
                     >
                       <Heart className={`h-3.5 w-3.5 ${isSubscribed ? "fill-current" : ""}`} />
@@ -618,9 +625,9 @@ export function TrackList() {
 
         {/* 管理模式工具栏 */}
         {manageMode && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E6E8EC] bg-[#F8F9FB] px-4 py-2.5 text-xs">
+          <div className="glass-card mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5 text-xs">
             <div className="flex items-center gap-3">
-              <label className="flex cursor-pointer items-center gap-2 font-medium text-[#18181B]">
+              <label className="flex cursor-pointer items-center gap-2 font-medium text-[var(--cl-ink)]">
                 <input
                   type="checkbox"
                   checked={allSelected}
@@ -631,7 +638,7 @@ export function TrackList() {
                       setSelectedIds(new Set(displayTracks.map((t) => t.id)));
                     }
                   }}
-                  className="h-3.5 w-3.5 rounded border-zinc-300 text-[#2563EB]"
+                  className="h-3.5 w-3.5 rounded border-zinc-300 accent-[var(--cl-primary)]"
                 />
                 全选 ({selectedIds.size}/{displayTracks.length})
               </label>
@@ -641,7 +648,7 @@ export function TrackList() {
                   <button
                     type="button"
                     onClick={handleBatchCollect}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-medium text-zinc-700 shadow-2xs ring-1 ring-black/[0.05] hover:text-[#2563EB]"
+                    className="liquid-glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium text-[var(--cl-ink)] hover:text-[var(--cl-primary)]"
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
                     批量收藏
@@ -651,14 +658,14 @@ export function TrackList() {
                       <button
                         type="button"
                         onClick={() => void handleBatchRemove()}
-                        className="rounded-lg bg-[#E02D3E] px-2.5 py-1 font-medium text-white hover:bg-[#c82333]"
+                        className="glass-cta rounded-full px-3 py-1 font-medium"
                       >
                         确认移除 {selectedIds.size} 首
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmBatchRemove(false)}
-                        className="text-zinc-500 hover:text-zinc-800"
+                        className="text-[var(--cl-muted)] hover:text-[var(--cl-ink)]"
                       >
                         取消
                       </button>
@@ -667,7 +674,7 @@ export function TrackList() {
                     <button
                       type="button"
                       onClick={() => setConfirmBatchRemove(true)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-medium text-[#E02D3E] shadow-2xs ring-1 ring-black/[0.05] hover:bg-red-50"
+                      className="liquid-glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1 font-medium text-[var(--cl-primary)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       批量移除
@@ -686,7 +693,7 @@ export function TrackList() {
                       setDraftTracks(tracks);
                       setOrderDirty(false);
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-zinc-600 hover:bg-zinc-200/70"
+                    className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     还原排序
@@ -695,7 +702,7 @@ export function TrackList() {
                     type="button"
                     disabled={savingOrder}
                     onClick={() => void handleSaveOrder()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-3 py-1 font-semibold text-white shadow-xs hover:bg-[#1D4ED8] disabled:opacity-50"
+                    className="glass-cta inline-flex items-center gap-1 rounded-full px-3.5 py-1 font-semibold disabled:opacity-50"
                   >
                     {savingOrder ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -711,13 +718,13 @@ export function TrackList() {
         )}
 
         {error && (
-          <div className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600">
+          <div className="mb-4 flex items-center justify-between rounded-2xl border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-4 py-3 text-xs text-[var(--cl-primary)]">
             <span>{error}</span>
             {selectedPlaylistId !== null && (
               <button
                 type="button"
                 onClick={() => void selectPlaylist(selectedPlaylistId, true)}
-                className="ml-3 shrink-0 rounded-lg bg-white px-2.5 py-1 font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+                className="liquid-glass-pill ml-3 shrink-0 rounded-full px-3 py-1 font-medium text-[var(--cl-primary)]"
               >
                 重试
               </button>
@@ -726,11 +733,11 @@ export function TrackList() {
         )}
 
         {loadingTracks ? (
-          <div className="py-16 text-center text-xs text-zinc-400">
+          <div className="py-16 text-center text-xs text-[var(--cl-silver)]">
             正在加载歌曲列表...
           </div>
         ) : displayTracks.length === 0 ? (
-          <div className="py-16 text-center text-xs text-zinc-400">
+          <div className="py-16 text-center text-xs text-[var(--cl-silver)]">
             暂无歌曲
           </div>
         ) : (

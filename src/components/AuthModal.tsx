@@ -27,7 +27,7 @@ export function AuthModal() {
       const dataUrl = await QRCode.toDataURL(qr_url, {
         width: 220,
         margin: 2,
-        color: { dark: "#18181b", light: "#ffffff" },
+        color: { dark: "#14171f", light: "#ffffff" },
       });
       setQrDataUrl(dataUrl);
 
@@ -59,21 +59,21 @@ export function AuthModal() {
   }, []);
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[#F3F4F6]">
-      <div className="w-[380px] rounded-[28px] border border-[#E6E8EC] bg-white p-8 shadow-[0_12px_40px_rgba(15,23,42,0.06)]">
+    <div className="flex h-full w-full items-center justify-center px-4">
+      <div className="glass-island w-[380px] rounded-[28px] p-8">
         <div className="mb-6 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E02D3E] text-white shadow-md shadow-[#E02D3E]/25">
+          <div className="glass-cta mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl">
             <Smartphone className="h-5 w-5" />
           </div>
-          <h1 className="text-lg font-bold tracking-tight text-[#18181B]">
+          <h1 className="text-lg font-bold tracking-tight text-[var(--cl-ink)]">
             扫码登录 CloudLite
           </h1>
-          <p className="mt-1 text-xs text-zinc-500">
+          <p className="mt-1 text-xs text-[var(--cl-muted)]">
             请使用网易云音乐手机 App 扫描下方二维码
           </p>
         </div>
 
-        <div className="relative mx-auto flex h-[220px] w-[220px] items-center justify-center overflow-hidden rounded-xl border border-zinc-200 bg-white">
+        <div className="relative mx-auto flex h-[220px] w-[220px] items-center justify-center overflow-hidden rounded-2xl border border-white/70 bg-white shadow-sm">
           {qrDataUrl ? (
             <img src={qrDataUrl} alt="登录二维码" className="h-full w-full" />
           ) : (
@@ -85,7 +85,7 @@ export function AuthModal() {
               <p className="mb-2 text-xs font-medium text-zinc-700">二维码已过期</p>
               <button
                 onClick={() => void startQrFlow()}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#E02D3E] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#c82333]"
+                className="glass-cta inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 刷新二维码
@@ -104,7 +104,7 @@ export function AuthModal() {
         </div>
 
         {error && (
-          <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-center text-xs text-red-600">
+          <p className="mt-4 rounded-xl border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-3 py-2 text-center text-xs text-[var(--cl-primary)]">
             {error}
           </p>
         )}

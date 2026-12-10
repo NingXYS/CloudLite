@@ -8,6 +8,7 @@ import type {
   DailyRecommendResult,
   PlaylistDetail,
   PlaylistSummary,
+  RecentPlayItem,
   SearchPlaylistItem,
   SearchTab,
   Track,
@@ -16,7 +17,14 @@ import { formatError } from "../utils/error";
 import { prefetchCovers } from "../utils/imageCache";
 import { usePlayerStore } from "./usePlayerStore";
 
-export type ActiveView = "discover" | "daily" | "search" | "playlist" | "artist" | "album";
+export type ActiveView =
+  | "discover"
+  | "daily"
+  | "recent"
+  | "search"
+  | "playlist"
+  | "artist"
+  | "album";
 
 export interface NavEntry {
   view: ActiveView;
@@ -70,6 +78,10 @@ interface LibraryStore {
 
   dailyRecommend: DailyRecommendResult | null;
   loadingDaily: boolean;
+
+  recentPlays: RecentPlayItem[];
+  recentPlaysLoaded: boolean;
+  loadingRecent: boolean;
 
   searchKeyword: string;
   searchTab: SearchTab;
@@ -133,6 +145,11 @@ interface LibraryStore {
   openDiscoverView: (pushHistory?: boolean) => void;
   openDailyView: (pushHistory?: boolean) => Promise<void>;
   loadDailyRecommend: (forceRefresh?: boolean) => Promise<void>;
+  openRecentView: (pushHistory?: boolean) => Promise<void>;
+  loadRecentPlays: (syncCloud?: boolean) => Promise<void>;
+  removeRecentPlay: (songId: number) => Promise<void>;
+  clearRecentPlays: () => Promise<void>;
+  applyRecentPlaysUpdate: (items: RecentPlayItem[]) => void;
   openSearchView: (focusInput?: boolean, pushHistory?: boolean) => void;
   triggerSearchFocus: () => void;
   setSearchTab: (tab: SearchTab) => Promise<void>;
@@ -173,6 +190,10 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
 
   dailyRecommend: null,
   loadingDaily: false,
+
+  recentPlays: [],
+  recentPlaysLoaded: false,
+  loadingRecent: false,
 
   searchKeyword: "",
   searchTab: "song",
@@ -239,11 +260,18 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const seq = ++playlistRequestSeq;
     set((s) => {
       const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "playlist", id }) : null;
+      const samePlaylist = s.currentDetail?.summary.id === id;
+      const summaryFromList = s.playlists.find((p) => p.id === id);
       return {
         activeView: "playlist",
         selectedPlaylistId: id,
         loadingTracks: true,
         error: null,
+        currentDetail: samePlaylist
+          ? s.currentDetail
+          : summaryFromList
+            ? { summary: summaryFromList, tracks: [], updated_at: 0 }
+            : null,
         ...(nextNav ?? {}),
       };
     });
@@ -466,6 +494,8 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       }
     } else if (activeView === "daily" && (error || !dailyRecommend)) {
       await get().loadDailyRecommend(false);
+    } else if (activeView === "recent" && (error || !get().recentPlaysLoaded)) {
+      await get().loadRecentPlays(true);
     }
   },
 
@@ -498,6 +528,53 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     } catch (e) {
       set({ loadingDaily: false, error: formatError(e) });
     }
+  },
+
+  openRecentView: async (pushHistory = true) => {
+    set((s) => {
+      const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "recent" }) : null;
+      return { activeView: "recent", error: null, ...(nextNav ?? {}) };
+    });
+    await get().loadRecentPlays(true);
+  },
+
+  loadRecentPlays: async (syncCloud = false) => {
+    set({ loadingRecent: true, error: null });
+    try {
+      const items = await api.getRecentPlays(syncCloud);
+      prefetchCovers(
+        items.slice(0, 16).map((item) => item.track.cover_url),
+        80
+      );
+      set({ recentPlays: items, recentPlaysLoaded: true, loadingRecent: false });
+    } catch (e) {
+      set({ loadingRecent: false, error: formatError(e) });
+    }
+  },
+
+  removeRecentPlay: async (songId: number) => {
+    const prev = get().recentPlays;
+    set({ recentPlays: prev.filter((item) => item.track.id !== songId) });
+    try {
+      const updated = await api.removeRecentPlay(songId);
+      set({ recentPlays: updated, recentPlaysLoaded: true });
+    } catch (e) {
+      set({ recentPlays: prev, error: formatError(e) });
+    }
+  },
+
+  clearRecentPlays: async () => {
+    const prev = get().recentPlays;
+    set({ recentPlays: [], recentPlaysLoaded: true });
+    try {
+      await api.clearRecentPlays();
+    } catch (e) {
+      set({ recentPlays: prev, error: formatError(e) });
+    }
+  },
+
+  applyRecentPlaysUpdate: (items: RecentPlayItem[]) => {
+    set({ recentPlays: items, recentPlaysLoaded: true });
   },
 
   openSearchView: (focusInput = true, pushHistory = true) => {
@@ -861,6 +938,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       selectedPlaylistId: null,
       currentDetail: null,
       dailyRecommend: null,
+      recentPlays: [],
+      recentPlaysLoaded: false,
+      loadingRecent: false,
       searchKeyword: "",
       searchTab: "song",
       searchResults: [],
@@ -919,6 +999,9 @@ async function navigateToEntry(entry: NavEntry, get: () => LibraryStore) {
       break;
     case "daily":
       await get().openDailyView(false);
+      break;
+    case "recent":
+      await get().openRecentView(false);
       break;
     case "search":
       get().openSearchView(false, false);

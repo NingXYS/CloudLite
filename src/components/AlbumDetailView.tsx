@@ -51,16 +51,16 @@ export function AlbumDetailView() {
   const tracks: Track[] = detail?.tracks ?? [];
 
   return (
-    <main className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3">
-      <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
+    <main className="flex-1 overflow-y-auto px-6 pb-6 pt-6 scroll-pb-6 scroll-pt-4">
+      <div>
         {error && (
-          <div className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600">
+          <div className="mb-4 flex items-center justify-between rounded-2xl border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-4 py-3 text-xs text-[var(--cl-primary)]">
             <span>{error}</span>
             {selectedAlbumId && (
               <button
                 type="button"
                 onClick={() => void openAlbum(selectedAlbumId, false)}
-                className="ml-3 shrink-0 rounded-lg bg-white px-2.5 py-1 font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+                className="liquid-glass-pill ml-3 shrink-0 rounded-full px-3 py-1 font-medium text-[var(--cl-primary)]"
               >
                 重试
               </button>
@@ -69,9 +69,9 @@ export function AlbumDetailView() {
         )}
 
         {loadingAlbum && !detail ? (
-          <div className="py-20 text-center text-xs text-zinc-400">正在加载专辑信息...</div>
+          <div className="py-20 text-center text-xs text-[var(--cl-silver)]">正在加载专辑信息...</div>
         ) : !album ? (
-          <div className="py-20 text-center text-xs text-zinc-400">未找到专辑信息</div>
+          <div className="py-20 text-center text-xs text-[var(--cl-silver)]">未找到专辑信息</div>
         ) : (
           <>
             <div className="mb-6 flex flex-col gap-5 sm:flex-row sm:items-end">
@@ -79,15 +79,20 @@ export function AlbumDetailView() {
                 src={album.cover_url}
                 size={260}
                 alt={album.name}
-                className="h-28 w-28 shrink-0 rounded-[20px] object-cover shadow-md"
-                placeholderClassName="h-28 w-28 shrink-0 rounded-[20px]"
-                fallbackIcon={<Disc3 className="h-10 w-10 text-zinc-400" />}
+                className="h-32 w-32 shrink-0 rounded-[22px] object-cover shadow-[0_12px_30px_rgba(15,23,42,0.16)] ring-1 ring-white/60 dark:ring-white/15"
+                placeholderClassName="h-32 w-32 shrink-0 rounded-[22px]"
+                fallbackIcon={<Disc3 className="h-10 w-10 text-[var(--cl-silver)]" />}
               />
               <div className="min-w-0 flex-1">
-                <h2 className="truncate text-2xl font-bold tracking-tight text-[#18181B]">
+                <div className="mb-2 flex items-center gap-2">
+                  <span className="rounded-full border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--cl-primary)]">
+                    专辑
+                  </span>
+                </div>
+                <h2 className="truncate text-2xl font-bold tracking-tight text-[var(--cl-ink)]">
                   {album.name}
                 </h2>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-[#6B7280]">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--cl-muted)]">
                   {album.artist_name && (
                     <button
                       type="button"
@@ -98,7 +103,7 @@ export function AlbumDetailView() {
                           void search(album.artist_name, "artist");
                         }
                       }}
-                      className="font-medium text-[#18181B] hover:text-[#2563EB] hover:underline"
+                      className="font-medium text-[var(--cl-ink)] hover:text-[var(--cl-primary)] hover:underline"
                     >
                       {album.artist_name}
                     </button>
@@ -110,7 +115,7 @@ export function AlbumDetailView() {
                 {detail?.description && (
                   <div className="mt-2">
                     <p
-                      className={`text-xs leading-relaxed text-zinc-600 ${
+                      className={`text-xs leading-relaxed text-[var(--cl-muted)] ${
                         descExpanded ? "" : "line-clamp-2"
                       }`}
                     >
@@ -120,7 +125,7 @@ export function AlbumDetailView() {
                       <button
                         type="button"
                         onClick={() => setDescExpanded((v) => !v)}
-                        className="mt-0.5 text-[11px] font-medium text-[#2563EB] hover:underline"
+                        className="mt-0.5 text-[11px] font-medium text-[var(--cl-primary)] hover:underline"
                       >
                         {descExpanded ? "收起简介" : "展开全部"}
                       </button>
@@ -132,7 +137,7 @@ export function AlbumDetailView() {
                     <button
                       type="button"
                       onClick={() => void api.playPlaylist(tracks, 0)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#2563EB] px-5 py-2 text-xs font-semibold text-white shadow-md shadow-blue-500/20 transition hover:bg-[#1D4ED8] active:scale-[0.97]"
+                      className="glass-cta inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold"
                     >
                       <Play className="h-3.5 w-3.5 fill-current" />
                       播放全部
@@ -143,7 +148,7 @@ export function AlbumDetailView() {
             </div>
 
             {tracks.length === 0 ? (
-              <div className="py-12 text-center text-xs text-zinc-400">暂无专辑曲目</div>
+              <div className="py-12 text-center text-xs text-[var(--cl-silver)]">暂无专辑曲目</div>
             ) : (
               <div className="space-y-0.5">
                 {tracks.map((track, idx) => {
@@ -162,18 +167,22 @@ export function AlbumDetailView() {
                           onPlay: () => void api.playPlaylist(tracks, idx),
                         });
                       }}
-                      className={`group flex h-14 select-none items-center justify-between rounded-xl px-3 transition-colors ${
-                        isCurrent ? "bg-blue-50/80" : "hover:bg-[#F3F4F6]/80"
+                      className={`group flex h-14 select-none items-center justify-between rounded-[14px] px-3 transition-colors ${
+                        isCurrent
+                          ? "glass-nav-active"
+                          : "border border-transparent hover:bg-[var(--cl-row-hover)]"
                       } ${!track.available ? "opacity-45" : ""}`}
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-3">
-                        <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-zinc-400">
+                        <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-[var(--cl-silver)]">
                           {isCurrent ? <EqualizerBars playing={isPlaying} /> : idx + 1}
                         </span>
                         <div className="min-w-0 flex-1">
                           <div
                             className={`truncate text-[13px] font-medium ${
-                              isCurrent ? "text-[#2563EB]" : "text-[#18181B]"
+                              isCurrent
+                                ? "font-semibold text-[var(--cl-primary)]"
+                                : "text-[var(--cl-ink)]"
                             }`}
                           >
                             {track.name}
@@ -189,8 +198,8 @@ export function AlbumDetailView() {
                           title={isLiked ? "取消喜欢" : "喜欢"}
                           className={`rounded-lg p-1.5 transition active:scale-90 ${
                             isLiked
-                              ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-                              : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
+                              ? "text-[var(--cl-primary)] hover:bg-[var(--cl-primary-soft)]"
+                              : "opacity-0 text-[var(--cl-silver)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-white/10"
                           }`}
                         >
                           <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
@@ -200,7 +209,7 @@ export function AlbumDetailView() {
                             type="button"
                             onClick={() => void api.playPlaylist(tracks, idx)}
                             title="播放"
-                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+                            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                           >
                             <Play className="h-3.5 w-3.5 fill-current" />
                           </button>
@@ -208,7 +217,7 @@ export function AlbumDetailView() {
                             type="button"
                             onClick={() => void api.enqueueNext(track)}
                             title="下一首播放"
-                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+                            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                           >
                             <Plus className="h-3.5 w-3.5" />
                           </button>
@@ -216,7 +225,7 @@ export function AlbumDetailView() {
                             type="button"
                             onClick={() => void api.enqueueTail(track)}
                             title="加入播放队列"
-                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+                            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                           >
                             <ListPlus className="h-3.5 w-3.5" />
                           </button>
@@ -224,7 +233,7 @@ export function AlbumDetailView() {
                             type="button"
                             onClick={() => openCollectModal([track])}
                             title="收藏到歌单"
-                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+                            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
                           >
                             <FolderPlus className="h-3.5 w-3.5" />
                           </button>
@@ -232,12 +241,12 @@ export function AlbumDetailView() {
                             type="button"
                             onClick={() => openCommentDrawer(track)}
                             title="查看评论"
-                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+                            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
                           >
                             <MessageSquare className="h-3.5 w-3.5" />
                           </button>
                         </div>
-                        <span className="font-mono-num w-12 text-right text-xs text-zinc-400">
+                        <span className="font-mono-num w-12 text-right text-xs text-[var(--cl-silver)]">
                           {formatDuration(track.duration_ms)}
                         </span>
                       </div>

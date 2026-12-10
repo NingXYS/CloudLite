@@ -66,7 +66,7 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
     >
       <div
         style={{ backgroundColor: mood.solid }}
-        className="relative h-full w-full overflow-hidden rounded-[16px] text-left shadow-[0_4px_14px_rgba(15,23,42,0.06)] transition-shadow duration-200 group-hover:shadow-[0_8px_22px_rgba(15,23,42,0.12)]"
+        className="relative isolate h-full w-full overflow-hidden rounded-[20px] text-left ring-1 ring-white/50 shadow-[0_6px_20px_rgba(15,23,42,0.08)] [transform:translateZ(0)] [backface-visibility:hidden] transition-[transform,box-shadow] duration-200 will-change-transform group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(15,23,42,0.16)] dark:ring-white/12 dark:shadow-[0_8px_24px_rgba(0,0,0,0.36)]"
       >
         <CoverImage
           src={coverUrl}
@@ -74,28 +74,28 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
           alt={name}
           loading="eager"
           decoding="auto"
-          className="h-full w-full object-cover"
+          className="h-full w-full object-cover [transform:translateZ(0)] [backface-visibility:hidden]"
           placeholderClassName="h-full w-full"
           fallbackIcon={<ListMusic className="h-10 w-10 text-zinc-400" />}
         />
 
         {badgeText && (
-          <span className="font-mono-num pointer-events-none absolute top-2.5 right-2.5 z-10 rounded-full bg-black/45 px-2 py-0.5 text-[10px] font-medium text-white/95">
+          <span className="font-mono-num pointer-events-none absolute top-2.5 right-2.5 z-10 rounded-full border border-white/20 bg-black/55 px-2.5 py-0.5 text-[10px] font-medium text-white/95">
             {badgeText}
           </span>
         )}
 
-        {/* 底部弹起主色渐变面板（常态紧凑显示标题，悬停时上滑 76px 展开曲目预览） */}
+        {/* 底部弹起主色渐变面板（纯 GPU translateY 上滑 76px，避免触发布局重排与 WebKitGTK 壁纸闪烁） */}
         <div
           style={{ backgroundColor: mood.solid }}
-          className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 -bottom-[76px] z-20 flex flex-col justify-end px-3 pt-2 pb-2.5 text-white transition-[bottom] duration-300 group-hover:bottom-0"
+          className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[76px] flex-col justify-end px-3 pt-2 pb-2.5 text-white [backface-visibility:hidden] transition-transform duration-300 will-change-transform group-hover:translate-y-0"
         >
           {/* 顶部无缝渐变羽化衔接层：仅在悬停上滑时渐显，常态保持壁纸边缘清晰 */}
           <div
             style={{
               background: `linear-gradient(to top, ${mood.solid} 0%, ${mood.gradientSoft} 50%, ${mood.gradientTop} 100%)`,
             }}
-            className="pointer-events-none absolute inset-x-0 -top-10 h-10 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+            className="pointer-events-none absolute inset-x-0 -top-10 h-10 opacity-0 transition-opacity duration-300 will-change-[opacity] group-hover:opacity-100"
           />
 
           <div className="min-w-0">

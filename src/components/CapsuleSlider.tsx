@@ -14,7 +14,7 @@ export function CapsuleSlider({
   max,
   onChange,
   variant = "progress",
-  accent = "blue",
+  accent = "vermilion",
   className = "",
 }: CapsuleSliderProps) {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -54,12 +54,13 @@ export function CapsuleSlider({
     }
   };
 
-  const fillClass =
+  const fillStyle =
     accent === "ink"
-      ? "bg-[#18181B]"
-      : accent === "vermilion"
-        ? "bg-[#E02D3E]"
-        : "bg-[#2563EB]";
+      ? { backgroundColor: "var(--cl-slider-ink)" }
+      : {
+          background:
+            "linear-gradient(90deg, var(--cl-primary) 0%, var(--cl-coral) 100%)",
+        };
 
   return (
     <div
@@ -73,20 +74,23 @@ export function CapsuleSlider({
       } ${className}`}
     >
       <div
-        className={`relative w-full overflow-hidden rounded-full bg-zinc-200/85 transition-all duration-150 ${
+        style={{ backgroundColor: "var(--cl-slider-track)" }}
+        className={`relative w-full overflow-hidden rounded-full transition-all duration-150 ${
           dragging ? "h-1.5" : "h-1 group-hover:h-1.5"
         }`}
       >
         <div
-          style={{ width: percent }}
-          className={`h-full rounded-full ${fillClass}`}
+          style={{ width: percent, ...fillStyle }}
+          className="h-full rounded-full"
         />
       </div>
 
       <span
         style={{ left: percent }}
-        className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_4px_rgba(15,23,42,0.28)] ring-1 ring-black/5 transition-transform duration-150 ${
-          dragging ? "scale-110 opacity-100" : "scale-0 opacity-0 group-hover:scale-100 group-hover:opacity-100"
+        className={`pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_5px_rgba(15,23,42,0.32)] ring-1 ring-black/10 transition-transform duration-150 ${
+          dragging
+            ? "scale-110 opacity-100"
+            : "scale-0 opacity-0 group-hover:scale-100 group-hover:opacity-100"
         }`}
       />
     </div>

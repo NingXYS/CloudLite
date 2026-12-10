@@ -52,10 +52,10 @@ export function QualityMenu({
         className={
           isImmersive
             ? "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 py-1 text-xs font-semibold transition hover:opacity-100 active:scale-95"
-            : `inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium text-[#18181B] transition active:scale-95 ${
+            : `inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium text-[var(--cl-ink)] transition active:scale-95 ${
                 glass
-                  ? "liquid-glass-pill hover:bg-white/75"
-                  : "border border-[#E6E8EC] bg-[#F8F9FB] hover:bg-[#ECEEF2]"
+                  ? "liquid-glass-pill"
+                  : "border border-[var(--cl-hairline)] bg-[var(--cl-glass-card-bg)] hover:bg-[var(--cl-glass-card-hover)]"
               }`
         }
       >
@@ -63,7 +63,7 @@ export function QualityMenu({
         <span>{current.label}</span>
         <ChevronDown
           className={`h-3.5 w-3.5 transition-transform duration-150 ${
-            isImmersive ? "opacity-75" : "text-zinc-500"
+            isImmersive ? "opacity-75" : "text-[var(--cl-muted)]"
           } ${open ? "rotate-180" : ""}`}
         />
       </button>
@@ -98,8 +98,8 @@ export function QualityMenu({
                     ? "flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition hover:bg-white/10"
                     : `flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition ${
                         selected
-                          ? "bg-blue-500/10 text-[#18181B]"
-                          : "text-zinc-700 hover:bg-black/[0.04]"
+                          ? "bg-[var(--cl-primary-soft)] text-[var(--cl-ink)]"
+                          : "text-[var(--cl-ink)]/80 hover:bg-black/[0.04] dark:hover:bg-white/[0.08]"
                       }`
                 }
               >
@@ -111,7 +111,7 @@ export function QualityMenu({
                     </div>
                     <div
                       className={`mt-0.5 text-[10px] ${
-                        isImmersive ? "opacity-65" : "text-zinc-500"
+                        isImmersive ? "opacity-65" : "text-[var(--cl-muted)]"
                       }`}
                     >
                       {meta.subtitle}
@@ -120,7 +120,7 @@ export function QualityMenu({
                 </div>
                 {selected && (
                   <Check
-                    className={`h-3.5 w-3.5 ${isImmersive ? "" : "text-[#2563EB]"}`}
+                    className={`h-3.5 w-3.5 ${isImmersive ? "" : "text-[var(--cl-primary)]"}`}
                     style={isImmersive ? { color: "var(--np-fg)" } : undefined}
                   />
                 )}

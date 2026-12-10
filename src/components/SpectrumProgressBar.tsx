@@ -6,9 +6,11 @@ import {
   useState,
   type PointerEvent,
 } from "react";
-import { events } from "../api/tauri";
+import { api, events } from "../api/tauri";
+import type { ChorusSegment } from "../types";
 
 interface SpectrumProgressBarProps {
+  trackId: number;
   value: number;
   max: number;
   isPlaying: boolean;
@@ -17,99 +19,239 @@ interface SpectrumProgressBarProps {
   onCommit: (nextSecs: number) => void;
 }
 
-// 84 根极细竖条，复刻网易云手机版细密山峰音波质感，完全由真实实时 FFT 驱动，无固定假山峰
 const BAR_COUNT = 84;
 // Canvas 向左右与底部各留出充足出血边距，确保 00:00 / 100% 处的滑块光晕永不被裁切，同时轨道与时间戳像素对齐
 const PAD_X = 12;
 const PAD_BOTTOM = 11;
+const CHORUS_HIT_PX = 10;
+// 静止或暂停时的贴底微光水面高度
+const IDLE_BAR_LEVEL = 0.035;
+// 超过此毫秒数未收到新 FFT 帧则视为静音/缓冲，平滑回落水面
+const SPECTRUM_STALE_MS = 380;
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
+// 预计算边缘柔和收束包络（两端低伏、中间开阔），塑造连绵山峦构图
+const EDGE_ENVELOPE = new Float32Array(BAR_COUNT);
+for (let i = 0; i < BAR_COUNT; i++) {
+  const u = i / Math.max(1, BAR_COUNT - 1);
+  EDGE_ENVELOPE[i] = 0.16 + 0.84 * Math.pow(Math.sin(u * Math.PI), 0.48);
+}
+
+// 预计算 CAVA Monstercat 风格邻域山坡耦合衰减权重（半径 6 根柱）
+const MONSTERCAT_RADIUS = 6;
+const MONSTERCAT_DECAY = new Float32Array(MONSTERCAT_RADIUS + 1);
+for (let d = 0; d <= MONSTERCAT_RADIUS; d++) {
+  MONSTERCAT_DECAY[d] = Math.pow(0.81, d);
+}
+
+interface WavePhysicsState {
+  // CAVA 风格自动灵敏度（AGC）峰值包络，确保抒情慢歌也能清晰起伏、重低音不削成平墙
+  agcPeak: number;
+  // 低频鼓点慢速基线与瞬态脉冲，驱动水波相位加速与山峰涌动
+  bassAvg: number;
+  beatPulse: number;
+  wavePhase: number;
+  // 中心扩散的鼓点水波涟漪半径（归一化 0..1.4）
+  rippleRadius: number;
+  rippleStrength: number;
+}
+
+function formatShortTime(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) return "00:00";
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+}
+
+function sampleLinear(arr: Float32Array, len: number, pos: number): number {
+  if (len <= 0) return 0;
+  const clamped = Math.max(0, Math.min(len - 1, pos));
+  const i0 = Math.floor(clamped);
+  const i1 = Math.min(len - 1, i0 + 1);
+  const frac = clamped - i0;
+  return arr[i0] * (1 - frac) + arr[i1] * frac;
 }
 
 /**
- * 使用 Catmull-Rom 样条把 48 段真实 GStreamer FFT 平滑插值到 84 根细条上，
- * 再做柔和山坡平滑 + 仅最外侧 9% 边缘优雅收尾：
- * - 山峰的位置、数量与高低 100% 随歌曲真实频谱实时流动（鼓点、贝斯、人声、高音各自成峰）；
- * - 视觉呈现网易云细密柔和的起伏山峦曲线，告别生硬柱状锯齿，也绝不会固定不动。
+ * 将实时 FFT 频段经由「AGC 自适应增益 + 居中交错山峦映射 + 节奏水波调制 + CAVA Monstercat 山坡耦合 + 高斯柔化」
+ * 转换为 84 根如水波山峰般连绵起伏的目标高度。
  */
-function mapRealFftToMountainBars(
-  incoming: readonly number[],
-  out: Float32Array,
-  scratch: Float32Array,
-  runningPeakRef: { current: number }
+function buildMountainWaveTargets(
+  raw: Float32Array,
+  rawLen: number,
+  dt: number,
+  reducedMotion: boolean,
+  phys: WavePhysicsState,
+  workCoupled: Float32Array,
+  outTarget: Float32Array
 ): void {
-  const srcLen = incoming.length;
-  if (srcLen === 0) {
-    out.fill(0);
+  if (rawLen <= 0) {
+    outTarget.fill(IDLE_BAR_LEVEL);
     return;
   }
 
-  // 统计当前帧真实峰值，配合慢衰减自适应增益（AGC），安静段与高潮段都能保持饱满起伏
-  let framePeak = 0;
-  for (let i = 0; i < srcLen; i++) {
-    const v = incoming[i];
-    if (Number.isFinite(v) && v > framePeak) {
-      framePeak = v;
+  // 1. 提取低频（鼓点/贝斯）、中频（人声/主旋律）、高频（泛音/镲片）能量与帧峰值
+  const bassEnd = Math.max(1, Math.floor(rawLen * 0.18));
+  const midEnd = Math.max(bassEnd + 1, Math.floor(rawLen * 0.62));
+  let bassSum = 0;
+  let midSum = 0;
+  let highSum = 0;
+  let maxVal = 0;
+  let secondMax = 0;
+
+  for (let i = 0; i < rawLen; i++) {
+    const v = raw[i];
+    if (v > maxVal) {
+      secondMax = maxVal;
+      maxVal = v;
+    } else if (v > secondMax) {
+      secondMax = v;
+    }
+    if (i < bassEnd) {
+      bassSum += v;
+    } else if (i < midEnd) {
+      midSum += v;
+    } else {
+      highSum += v;
     }
   }
-  const prevPeak = runningPeakRef.current;
-  const nextPeak =
-    framePeak > prevPeak
-      ? prevPeak * 0.55 + framePeak * 0.45
-      : Math.max(0.28, prevPeak * 0.965 + framePeak * 0.035);
-  runningPeakRef.current = nextPeak;
-  const gain = Math.min(1.45, 0.96 / Math.max(0.28, nextPeak));
 
-  const getSrc = (idx: number): number => {
-    const clamped = Math.max(0, Math.min(srcLen - 1, idx));
-    const v = incoming[clamped];
-    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
-  };
+  const bassNow = bassSum / bassEnd;
+  const midNow = midSum / Math.max(1, midEnd - bassEnd);
+  const highNow = highSum / Math.max(1, rawLen - midEnd);
+  const framePeak = maxVal * 0.45 + secondMax * 0.55;
 
-  // 1. 将 48 段真实 FFT 经 Catmull-Rom 曲线重采样到 84 根细条
-  for (let i = 0; i < BAR_COUNT; i++) {
-    const t = (i + 0.5) / BAR_COUNT;
-    const pos = t * (srcLen - 1);
-    const i1 = Math.floor(pos);
-    const u = pos - i1;
+  // 2. CAVA 自动灵敏度（快升慢落），让轻柔段有波纹、强鼓点有层次
+  if (framePeak > phys.agcPeak) {
+    phys.agcPeak += (framePeak - phys.agcPeak) * (1 - Math.exp(-6.5 * dt));
+  } else {
+    const floorTarget = Math.max(0.28, framePeak);
+    phys.agcPeak += (floorTarget - phys.agcPeak) * (1 - Math.exp(-0.9 * dt));
+  }
+  const agcGain = Math.max(0.85, Math.min(2.35, 0.88 / Math.max(0.28, phys.agcPeak)));
 
-    const p0 = getSrc(i1 - 1);
-    const p1 = getSrc(i1);
-    const p2 = getSrc(i1 + 1);
-    const p3 = getSrc(i1 + 2);
+  // 3. 节奏鼓点瞬态检测，推动水波向前涌动
+  phys.bassAvg += (bassNow - phys.bassAvg) * (1 - Math.exp(-3.0 * dt));
+  const bassOnset = Math.max(0, bassNow - phys.bassAvg * 1.07);
+  const decayedPulse = phys.beatPulse * Math.exp(-8.0 * dt);
+  const nextPulse = Math.min(1, Math.max(decayedPulse, bassOnset * 3.6));
+  if (bassOnset > 0.065 && phys.rippleStrength < 0.25) {
+    phys.rippleRadius = 0.0;
+    phys.rippleStrength = Math.min(1, bassOnset * 3.8);
+  }
+  phys.beatPulse = nextPulse;
 
-    const u2 = u * u;
-    const u3 = u2 * u;
-    const interp =
-      0.5 *
-      (2 * p1 +
-        (-p0 + p2) * u +
-        (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 +
-        (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
-
-    // 仅在最左/最右 9% 边缘做自然收坡，中间 82% 完全忠实呈现真实频谱移动山峰
-    const edgeFade =
-      (0.14 + 0.86 * smoothstep(0.0, 0.09, t)) *
-      (0.14 + 0.86 * smoothstep(1.0, 0.91, t));
-
-    const amplified = Math.max(0, Math.min(1, interp * gain));
-    scratch[i] = Math.max(0, Math.min(1, Math.pow(amplified, 1.18) * edgeFade));
+  const motionScale = reducedMotion ? 0.35 : 1.0;
+  phys.wavePhase += dt * motionScale * (1.85 + phys.beatPulse * 4.4 + midNow * 2.1);
+  if (phys.wavePhase > Math.PI * 200) {
+    phys.wavePhase -= Math.PI * 200;
+  }
+  if (phys.rippleStrength > 0.005) {
+    phys.rippleRadius += dt * motionScale * 1.35;
+    phys.rippleStrength *= Math.exp(-3.2 * dt);
+  } else {
+    phys.rippleStrength = 0;
   }
 
-  // 2. 适度 5 点山坡平滑：保留每座真实频谱山峰的动态位移，同时让坡度柔顺连贯
+  // 4. 居中奇偶交错山峰映射：
+  // 中心呈现主峰（低中频主律动），左右两翼分别采奇偶交错的真实频段呈现次级连绵山峰，既有均衡构图又不机械镜像
+  const maxBandIdx = Math.max(1, rawLen - 1);
   for (let i = 0; i < BAR_COUNT; i++) {
-    const m2 = scratch[Math.max(0, i - 2)];
-    const m1 = scratch[Math.max(0, i - 1)];
-    const c = scratch[i];
-    const p1 = scratch[Math.min(BAR_COUNT - 1, i + 1)];
-    const p2 = scratch[Math.min(BAR_COUNT - 1, i + 2)];
-    out[i] = m2 * 0.09 + m1 * 0.22 + c * 0.38 + p1 * 0.22 + p2 * 0.09;
+    const u = i / Math.max(1, BAR_COUNT - 1);
+    const distFromCenter = Math.abs(u - 0.5) * 2; // 0 (中心) -> 1 (边缘)
+    const sideOffset = u < 0.5 ? 0 : 0.65;
+
+    // 非线性展开：让低频鼓点与人声主频占据更宽阔的中央山体，高频点缀两侧山麓
+    const bandPos = Math.pow(distFromCenter, 0.92) * (maxBandIdx - 1) + sideOffset;
+    const rawSample = sampleLinear(raw, rawLen, bandPos);
+    const agcVal = Math.min(1, rawSample * agcGain);
+    let val = agcVal * 0.68 + rawSample * 0.32;
+
+    // 乘性水波起伏调制（静音时 val=0 不会产生虚假抖动；有声时随节奏形成流动水波峰谷）
+    const swell1 = Math.sin(u * Math.PI * 3.4 - phys.wavePhase);
+    const swell2 = Math.sin(u * Math.PI * 6.8 + phys.wavePhase * 0.68);
+    const activeEnergy = Math.min(1, midNow * 0.8 + highNow * 0.4 + phys.beatPulse * 0.6);
+    const waveMod = 0.80 + 0.20 * (0.68 * swell1 + 0.32 * swell2) * (0.4 + 0.6 * activeEnergy);
+    val *= waveMod;
+
+    // 鼓点触发由中心向两侧扩散的柔和波峰涌起
+    if (phys.rippleStrength > 0.01 && val > 0.02) {
+      const dr = distFromCenter - phys.rippleRadius;
+      const ring = Math.exp(-(dr * dr) / 0.055);
+      val += ring * phys.rippleStrength * 0.22 * (0.45 + 0.55 * val);
+    }
+
+    // 中央山峰随强鼓点适度抬升呼吸感
+    val *= 1 + phys.beatPulse * 0.16 * (1 - 0.45 * distFromCenter);
+    // 边缘包络收束，两端自然没入时间轴
+    val *= EDGE_ENVELOPE[i];
+
+    // 曲线压缩防顶死，保留峰顶呼吸空间
+    const shaped = val <= 0.001 ? IDLE_BAR_LEVEL : Math.min(1, Math.pow(val, 1.06));
+    outTarget[i] = Math.max(IDLE_BAR_LEVEL, shaped);
   }
+
+  // 5. CAVA Monstercat 空间山坡耦合：高柱按距离衰减柔和拉起两侧邻柱，消除锯齿尖刺
+  workCoupled.set(outTarget);
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const peak = outTarget[i];
+    if (peak <= IDLE_BAR_LEVEL) continue;
+    for (let d = 1; d <= MONSTERCAT_RADIUS; d++) {
+      const lifted = peak * MONSTERCAT_DECAY[d];
+      const left = i - d;
+      if (left >= 0 && lifted > workCoupled[left]) {
+        workCoupled[left] = lifted;
+      }
+      const right = i + d;
+      if (right < BAR_COUNT && lifted > workCoupled[right]) {
+        workCoupled[right] = lifted;
+      }
+    }
+  }
+
+  for (let i = 0; i < BAR_COUNT; i++) {
+    // 兼顾山坡丝滑度与独立节奏起伏
+    outTarget[i] = workCoupled[i] * 0.60 + outTarget[i] * 0.40;
+  }
+
+  // 6. 5 点高斯空间柔化，勾勒流动的水波山脊轮廓
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const m2 = outTarget[Math.max(0, i - 2)];
+    const m1 = outTarget[Math.max(0, i - 1)];
+    const c = outTarget[i];
+    const p1 = outTarget[Math.min(BAR_COUNT - 1, i + 1)];
+    const p2 = outTarget[Math.min(BAR_COUNT - 1, i + 2)];
+    workCoupled[i] = Math.min(
+      1,
+      Math.max(IDLE_BAR_LEVEL, m2 * 0.09 + m1 * 0.22 + c * 0.38 + p1 * 0.22 + p2 * 0.09)
+    );
+  }
+  outTarget.set(workCoupled);
+}
+
+/**
+ * 使用平滑二次样条（中点贝塞尔）沿山峰顶点绘制水波轮廓路径，避免尖折线与自交过冲。
+ */
+function traceMountainCrest(
+  ctx: CanvasRenderingContext2D,
+  xs: Float32Array,
+  ys: Float32Array,
+  count: number,
+  moveToFirst: boolean
+): void {
+  if (count < 2) return;
+  if (moveToFirst) {
+    ctx.moveTo(xs[0], ys[0]);
+  }
+  for (let i = 1; i < count - 1; i++) {
+    const midX = (xs[i] + xs[i + 1]) * 0.5;
+    const midY = (ys[i] + ys[i + 1]) * 0.5;
+    ctx.quadraticCurveTo(xs[i], ys[i], midX, midY);
+  }
+  ctx.lineTo(xs[count - 1], ys[count - 1]);
 }
 
 export function SpectrumProgressBar({
+  trackId,
   value,
   max,
   isPlaying,
@@ -124,6 +266,8 @@ export function SpectrumProgressBar({
   const [dragValue, setDragValue] = useState<number | null>(null);
   const [hovered, setHovered] = useState(false);
   const [committedValue, setCommittedValue] = useState<number | null>(null);
+  const [chorus, setChorus] = useState<ChorusSegment[]>([]);
+  const [hoveredChorusIdx, setHoveredChorusIdx] = useState<number | null>(null);
   const commitTimerRef = useRef<number | null>(null);
 
   const safeMax = Math.max(max, 0.001);
@@ -134,6 +278,45 @@ export function SpectrumProgressBar({
         ? committedValue
         : value;
   const ratio = Math.max(0, Math.min(1, displayed / safeMax));
+
+  // 实时频谱缓冲与物理状态（全部放在 ref 中，60fps 零 React 重渲染开销）
+  const rawSpectrumRef = useRef<Float32Array>(new Float32Array(64));
+  const rawSpectrumLenRef = useRef<number>(0);
+  const lastSpectrumAtRef = useRef<number>(0);
+
+  const targetBarsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT).fill(IDLE_BAR_LEVEL));
+  const smoothBarsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT).fill(IDLE_BAR_LEVEL));
+  const fallVelRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
+  const workCoupledRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
+  const crestXsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
+  const crestYsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
+
+  const physRef = useRef<WavePhysicsState>({
+    agcPeak: 0.45,
+    bassAvg: 0.15,
+    beatPulse: 0,
+    wavePhase: 0,
+    rippleRadius: 1.5,
+    rippleStrength: 0,
+  });
+
+  const chorusRef = useRef<ChorusSegment[]>([]);
+  chorusRef.current = chorus;
+
+  const uiRef = useRef({
+    ratio,
+    safeMax,
+    isPlaying,
+    dragging,
+    hovered,
+    hoveredChorusIdx,
+  });
+  uiRef.current.ratio = ratio;
+  uiRef.current.safeMax = safeMax;
+  uiRef.current.isPlaying = isPlaying;
+  uiRef.current.dragging = dragging;
+  uiRef.current.hovered = hovered;
+  uiRef.current.hoveredChorusIdx = hoveredChorusIdx;
 
   // 当后端进度追上刚刚提交的 seek 目标后自动解除短暂锁定
   useEffect(() => {
@@ -154,22 +337,31 @@ export function SpectrumProgressBar({
     };
   }, []);
 
-  const targetBarsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
-  const smoothBarsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
-  const scratchBarsRef = useRef<Float32Array>(new Float32Array(BAR_COUNT));
-  const runningPeakRef = useRef<number>(0.65);
-  const lastPacketAtRef = useRef<number>(0);
+  const findHoveredChorus = useCallback(
+    (clientX: number): number | null => {
+      const el = wrapRef.current;
+      const list = chorusRef.current;
+      if (!el || list.length === 0) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+      const localX = clientX - rect.left;
 
-  const uiRef = useRef({
-    ratio,
-    isPlaying,
-    dragging,
-    hovered,
-  });
-  uiRef.current.ratio = ratio;
-  uiRef.current.isPlaying = isPlaying;
-  uiRef.current.dragging = dragging;
-  uiRef.current.hovered = hovered;
+      let bestIdx: number | null = null;
+      let bestDist = CHORUS_HIT_PX;
+      for (let i = 0; i < list.length; i++) {
+        const seg = list[i];
+        const segRatio = Math.max(0, Math.min(1, seg.start_secs / safeMax));
+        const dotX = segRatio * rect.width;
+        const dist = Math.abs(localX - dotX);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    },
+    [safeMax]
+  );
 
   const computeValue = useCallback(
     (clientX: number) => {
@@ -183,20 +375,48 @@ export function SpectrumProgressBar({
     [safeMax, value]
   );
 
+  const commitSeek = useCallback(
+    (targetSecs: number) => {
+      setCommittedValue(targetSecs);
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+      }
+      commitTimerRef.current = window.setTimeout(() => {
+        setCommittedValue(null);
+        commitTimerRef.current = null;
+      }, 1200);
+      onCommit(targetSecs);
+    },
+    [onCommit]
+  );
+
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    // 点击副歌高潮小圆点时直接精准跳至副歌起点
+    const chorusHit = findHoveredChorus(e.clientX);
+    if (chorusHit !== null && chorusRef.current[chorusHit]) {
+      const target = chorusRef.current[chorusHit].start_secs;
+      commitSeek(target);
+      return;
+    }
+
     e.currentTarget.setPointerCapture(e.pointerId);
     const next = computeValue(e.clientX);
     setDragging(true);
     setDragValue(next);
+    setHoveredChorusIdx(null);
     onPreview?.(next);
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    const next = computeValue(e.clientX);
-    setDragValue(next);
-    onPreview?.(next);
+    if (dragging) {
+      const next = computeValue(e.clientX);
+      setDragValue(next);
+      onPreview?.(next);
+      return;
+    }
+    const hit = findHoveredChorus(e.clientX);
+    setHoveredChorusIdx((prev) => (prev === hit ? prev : hit));
   };
 
   const finishDrag = (e: PointerEvent<HTMLDivElement>, cancelled = false) => {
@@ -211,15 +431,7 @@ export function SpectrumProgressBar({
     setDragValue(null);
     onPreview?.(null);
     if (!cancelled) {
-      setCommittedValue(finalVal);
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-      }
-      commitTimerRef.current = window.setTimeout(() => {
-        setCommittedValue(null);
-        commitTimerRef.current = null;
-      }, 1200);
-      onCommit(finalVal);
+      commitSeek(finalVal);
     }
   };
 
@@ -247,28 +459,105 @@ export function SpectrumProgressBar({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvasWidth, height);
 
-    const { ratio: curRatio, dragging: isDrag, hovered: isHover } = uiRef.current;
+    const {
+      ratio: curRatio,
+      safeMax: curMax,
+      isPlaying: playing,
+      dragging: isDrag,
+      hovered: isHover,
+      hoveredChorusIdx: chorusHover,
+    } = uiRef.current;
     const bars = smoothBarsRef.current;
+    const crestXs = crestXsRef.current;
+    const crestYs = crestYsRef.current;
 
     const baselineY = height - PAD_BOTTOM;
-    const maxBarHeight = Math.max(22, baselineY - 4);
+    const barBottomY = baselineY - 2.2;
+    const maxBarHeight = Math.max(20, barBottomY - 4);
     const step = trackWidth / BAR_COUNT;
-    const barWidth = Math.max(1.25, Math.min(2.0, step * 0.44));
+    const barWidth = Math.max(1.25, Math.min(1.85, step * 0.44));
     const playedWidth = curRatio * trackWidth;
     const headX = PAD_X + playedWidth;
 
-    // 1. 绘制 84 根细密真实实时频谱音波柱（随歌曲频段实时流动起伏）
+    let peakBar = 0;
+    for (let i = 0; i < BAR_COUNT; i++) {
+      const v = bars[i];
+      if (v > peakBar) peakBar = v;
+      const t = (i + 0.5) / BAR_COUNT;
+      const cx = PAD_X + t * trackWidth;
+      const barH = Math.max(1.4, v * maxBarHeight);
+      crestXs[i] = cx;
+      crestYs[i] = barBottomY - barH;
+    }
+
+    // 1. 半透明水波山峰丝滑剪影与峰脊微光（位于阶梯条背后，增强连续山峦流动感）
+    if (peakBar > IDLE_BAR_LEVEL + 0.015) {
+      const drawMountainSilhouette = (
+        clipX: number,
+        clipW: number,
+        topAlpha: number,
+        ridgeAlpha: number
+      ) => {
+        if (clipW <= 0.5) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(clipX, 0, clipW, barBottomY + 1);
+        ctx.clip();
+
+        // 填充柔和垂直渐变山体
+        ctx.beginPath();
+        ctx.moveTo(crestXs[0], barBottomY);
+        ctx.lineTo(crestXs[0], crestYs[0]);
+        traceMountainCrest(ctx, crestXs, crestYs, BAR_COUNT, false);
+        ctx.lineTo(crestXs[BAR_COUNT - 1], barBottomY);
+        ctx.closePath();
+
+        const fillGrad = ctx.createLinearGradient(0, barBottomY - maxBarHeight, 0, barBottomY);
+        fillGrad.addColorStop(0, `rgba(255, 255, 255, ${topAlpha.toFixed(3)})`);
+        fillGrad.addColorStop(1, "rgba(255, 255, 255, 0.008)");
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        // 勾勒极细半透明峰脊水波线
+        ctx.beginPath();
+        traceMountainCrest(ctx, crestXs, crestYs, BAR_COUNT, true);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${ridgeAlpha.toFixed(3)})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.restore();
+      };
+
+      const energyFade = Math.min(1, (peakBar - IDLE_BAR_LEVEL) / 0.22);
+      drawMountainSilhouette(
+        PAD_X,
+        playedWidth,
+        0.15 * energyFade,
+        0.34 * energyFade
+      );
+      drawMountainSilhouette(
+        headX,
+        Math.max(0, trackWidth - playedWidth),
+        0.075 * energyFade,
+        0.15 * energyFade
+      );
+    }
+
+    // 2. 绘制 84 根随节奏实时起伏的圆角阶梯条（沿水波山峰轮廓排布）
+    const beatBoost = playing ? physRef.current.beatPulse * 0.10 : 0;
     for (let i = 0; i < BAR_COUNT; i++) {
       const v = bars[i];
       const t = (i + 0.5) / BAR_COUNT;
-      const x = PAD_X + t * trackWidth - barWidth / 2;
-      const barH = Math.max(1.4, v * maxBarHeight);
-      const y = baselineY - 2.2 - barH;
+      const x = crestXs[i] - barWidth / 2;
+      const y = crestYs[i];
+      const barH = barBottomY - y;
       const played = t <= curRatio;
 
+      // 当前播放头附近给予柔和提亮
+      const headProximity = playing ? Math.max(0, 1 - Math.abs(t - curRatio) / 0.04) : 0;
       const alpha = played
-        ? 0.22 + Math.min(0.76, v * 0.82)
-        : 0.13 + Math.min(0.46, v * 0.52);
+        ? 0.24 + Math.min(0.74, v * 0.68 + headProximity * 0.14 + beatBoost)
+        : 0.11 + Math.min(0.38, v * 0.35 + beatBoost * 0.5);
 
       ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
       ctx.beginPath();
@@ -276,7 +565,7 @@ export function SpectrumProgressBar({
       ctx.fill();
     }
 
-    // 2. 极细水平进度轨道（与左右时间戳严格对齐）
+    // 3. 极细水平进度轨道（与左右时间戳严格对齐）
     const trackH = isDrag ? 2.4 : isHover ? 2 : 1.5;
     ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
     ctx.beginPath();
@@ -290,7 +579,32 @@ export function SpectrumProgressBar({
       ctx.fill();
     }
 
-    // 3. 白色圆形进度滑块（两侧与底部均有充足留白，00:00 与末尾均无裁切）
+    // 4. 副歌高潮小白点标记（网易云同款：位于轨道上，悬停微放大，点击一键跳副歌）
+    const chorusList = chorusRef.current;
+    for (let i = 0; i < chorusList.length; i++) {
+      const seg = chorusList[i];
+      const segRatio = Math.max(0.02, Math.min(0.98, seg.start_secs / curMax));
+      const dotX = PAD_X + segRatio * trackWidth;
+      // 若与主滑块高度重叠则跳过，保持视觉干净
+      if (Math.abs(dotX - headX) < 7) continue;
+
+      const isDotHovered = chorusHover === i;
+      const dotR = isDotHovered ? 3.4 : 2.35;
+
+      ctx.fillStyle = isDotHovered
+        ? "rgba(255, 255, 255, 0.34)"
+        : "rgba(255, 255, 255, 0.20)";
+      ctx.beginPath();
+      ctx.arc(dotX, baselineY, dotR + 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = isDotHovered ? "#FFFFFF" : "rgba(255, 255, 255, 0.92)";
+      ctx.beginPath();
+      ctx.arc(dotX, baselineY, dotR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 5. 白色圆形进度滑块（始终位于最顶层，00:00 与末尾均无裁切）
     const thumbR = isDrag ? 5.2 : isHover ? 4.4 : 3.4;
     if (isDrag || isHover) {
       ctx.fillStyle = "rgba(255, 255, 255, 0.24)";
@@ -304,88 +618,174 @@ export function SpectrumProgressBar({
     ctx.fill();
   }, []);
 
-  // 订阅后端真实频谱事件
+  const animRafRef = useRef<number>(0);
+  const ensureLoopRef = useRef<() => void>(() => {});
+
+  // 订阅后端实时 FFT 频谱，并驱动 60fps 水波山峰物理动画循环
   useEffect(() => {
     if (!active) return;
     let disposed = false;
-    const unlistenPromise = events.onPlayerSpectrum((incoming) => {
-      if (disposed || !incoming.length) return;
-      mapRealFftToMountainBars(
-        incoming,
-        targetBarsRef.current,
-        scratchBarsRef.current,
-        runningPeakRef
-      );
-      lastPacketAtRef.current = performance.now();
-    });
-
-    return () => {
-      disposed = true;
-      void unlistenPromise.then((unlisten) => unlisten());
-    };
-  }, [active]);
-
-  // 首帧与拖动时立即重绘
-  useLayoutEffect(() => {
-    paint();
-  }, [paint, ratio, dragging, hovered]);
-
-  // 60fps 丝滑攻放阻尼循环（暂停后自动平滑回落归零）
-  useEffect(() => {
-    if (!active) return;
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-
-    let rafId = 0;
     let lastNow = performance.now();
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const loop = (now: number) => {
-      rafId = window.requestAnimationFrame(loop);
-      if (document.hidden) {
-        lastNow = now;
+    const tick = (now: number) => {
+      if (disposed) {
+        animRafRef.current = 0;
         return;
       }
 
       const dt = Math.min(0.05, Math.max(0.004, (now - lastNow) / 1000));
       lastNow = now;
 
+      const playing = uiRef.current.isPlaying;
+      const hasFreshSpectrum =
+        playing &&
+        rawSpectrumLenRef.current > 0 &&
+        now - lastSpectrumAtRef.current < SPECTRUM_STALE_MS;
+
       const target = targetBarsRef.current;
       const smooth = smoothBarsRef.current;
-      const playing = uiRef.current.isPlaying && !reducedMotion.matches;
-      const stale = now - lastPacketAtRef.current > 240;
+      const fallVel = fallVelRef.current;
+      const phys = physRef.current;
 
-      // 极速起峰捕捉瞬态节拍，干脆回落呈现流动山峰
-      const riseFactor = 1 - Math.exp(-38 * dt);
-      const fallFactor = 1 - Math.exp(-13.5 * dt);
+      if (hasFreshSpectrum) {
+        buildMountainWaveTargets(
+          rawSpectrumRef.current,
+          rawSpectrumLenRef.current,
+          dt,
+          reducedMotion,
+          phys,
+          workCoupledRef.current,
+          target
+        );
+      } else {
+        // 暂停、缓冲或静音时，目标平滑回落至贴底微光水面
+        phys.beatPulse *= Math.exp(-7.0 * dt);
+        phys.rippleStrength *= Math.exp(-5.0 * dt);
+        target.fill(IDLE_BAR_LEVEL);
+      }
 
-      let anyMoving = false;
+      // CAVA 风格快升慢落（Attack + Gravity Release）时间滤波
+      const attackFactor = 1 - Math.exp(-22.0 * dt);
+      const releaseFactor = 1 - Math.exp(-6.8 * dt);
+      let anyMoving = hasFreshSpectrum;
+
       for (let i = 0; i < BAR_COUNT; i++) {
-        const goal = playing && !stale ? target[i] : 0;
+        const dst = target[i];
         const cur = smooth[i];
-        const next =
-          goal > cur
-            ? cur + (goal - cur) * riseFactor
-            : cur + (goal - cur) * fallFactor;
-        const clamped = next < 0.003 && goal === 0 ? 0 : next;
-        if (Math.abs(clamped - cur) > 0.0008) {
+        const diff = dst - cur;
+
+        if (diff > 0.001) {
+          smooth[i] = cur + diff * attackFactor;
+          fallVel[i] = 0;
+          anyMoving = true;
+        } else if (diff < -0.001) {
+          fallVel[i] = Math.min(2.4, fallVel[i] + 3.2 * dt);
+          const eased = cur + diff * releaseFactor - fallVel[i] * dt * 0.18;
+          smooth[i] = Math.max(dst, eased);
+          anyMoving = true;
+        } else if (cur !== dst) {
+          smooth[i] = dst;
+          fallVel[i] = 0;
           anyMoving = true;
         }
-        smooth[i] = clamped;
       }
 
+      paint();
+
+      // 播放中或尚未完全落回水面时继续下一帧；暂停并彻底静止后自动停表以零 CPU 占用
       if (anyMoving || playing) {
-        paint();
+        animRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        animRafRef.current = 0;
       }
     };
 
-    rafId = window.requestAnimationFrame(loop);
+    const ensureLoop = () => {
+      if (disposed || animRafRef.current !== 0) return;
+      lastNow = performance.now();
+      animRafRef.current = window.requestAnimationFrame(tick);
+    };
+    ensureLoopRef.current = ensureLoop;
+
+    const unlistenSpectrum = events.onPlayerSpectrum((incoming) => {
+      if (disposed || incoming.length === 0) return;
+      if (rawSpectrumRef.current.length < incoming.length) {
+        rawSpectrumRef.current = new Float32Array(incoming.length);
+      }
+      const buf = rawSpectrumRef.current;
+      for (let i = 0; i < incoming.length; i++) {
+        const v = incoming[i];
+        buf[i] = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+      }
+      rawSpectrumLenRef.current = incoming.length;
+      lastSpectrumAtRef.current = performance.now();
+      ensureLoop();
+    });
+
     const onResize = () => paint();
     window.addEventListener("resize", onResize);
+    ensureLoop();
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      disposed = true;
+      ensureLoopRef.current = () => {};
       window.removeEventListener("resize", onResize);
+      if (animRafRef.current) {
+        window.cancelAnimationFrame(animRafRef.current);
+        animRafRef.current = 0;
+      }
+      void unlistenSpectrum.then((unlisten) => unlisten());
     };
   }, [active, paint]);
+
+  // 播放状态切换时唤醒动画循环（起播立即响应、暂停平滑落回水面后自动停帧）
+  useEffect(() => {
+    if (active) {
+      ensureLoopRef.current();
+    }
+  }, [active, isPlaying]);
+
+  // 切歌时重置实时频谱残影，并订阅后端推送的副歌高潮点（保留小白点一键跳副歌功能）
+  useEffect(() => {
+    if (!active) return;
+    let disposed = false;
+    rawSpectrumLenRef.current = 0;
+    lastSpectrumAtRef.current = 0;
+    physRef.current.agcPeak = 0.45;
+    physRef.current.bassAvg = 0.15;
+    physRef.current.beatPulse = 0;
+    physRef.current.rippleStrength = 0;
+    setChorus([]);
+    setHoveredChorusIdx(null);
+    ensureLoopRef.current();
+
+    const applyChorus = (
+      wf: { song_id: number; peaks: number[]; chorus: ChorusSegment[] } | null
+    ) => {
+      if (disposed || !wf || wf.song_id !== trackId) return;
+      setChorus(wf.chorus ?? []);
+    };
+
+    void api.getPlayerWaveform().then(applyChorus).catch(() => {});
+    const unlistenWaveform = events.onPlayerWaveform(applyChorus);
+
+    return () => {
+      disposed = true;
+      void unlistenWaveform.then((unlisten) => unlisten());
+    };
+  }, [active, trackId]);
+
+  // 首帧与交互状态变动时立即重绘
+  useLayoutEffect(() => {
+    paint();
+  }, [paint, ratio, dragging, hovered, chorus, hoveredChorusIdx]);
+
+  const hoveredSeg =
+    hoveredChorusIdx !== null ? chorus[hoveredChorusIdx] ?? null : null;
+  const tooltipLeftPct = hoveredSeg
+    ? Math.max(8, Math.min(92, (hoveredSeg.start_secs / safeMax) * 100))
+    : 50;
 
   return (
     <div
@@ -401,9 +801,20 @@ export function SpectrumProgressBar({
       onPointerUp={(e) => finishDrag(e, false)}
       onPointerCancel={(e) => finishDrag(e, true)}
       onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
-      className="relative h-14 w-full cursor-pointer touch-none select-none overflow-visible"
+      onPointerLeave={() => {
+        setHovered(false);
+        setHoveredChorusIdx(null);
+      }}
+      className="relative h-12 w-full cursor-pointer touch-none select-none overflow-visible"
     >
+      {hoveredSeg && !dragging && (
+        <div
+          style={{ left: `${tooltipLeftPct}%` }}
+          className="pointer-events-none absolute -top-5 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-white/95 backdrop-blur-md"
+        >
+          副歌 · {formatShortTime(hoveredSeg.start_secs)}
+        </div>
+      )}
       <canvas
         ref={canvasRef}
         className="pointer-events-none block h-full"

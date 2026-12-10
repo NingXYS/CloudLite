@@ -1,25 +1,142 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @layer base {
   :root {
-    --cl-canvas: #f3f4f6;
-    --cl-surface: #ffffff;
-    --cl-sidebar: #f8f9fb;
-    --cl-veil: #eceef2;
-    --cl-ink: #18181b;
-    --cl-muted: #6b7280;
-    --cl-silver: #9ca3af;
-    --cl-hairline: #e6e8ec;
-    --cl-primary: #2563eb;
-    --cl-primary-soft: #eff6ff;
+    /* Daylight Luminous Glass (Apple Liquid Glass × ColorOS 17) */
+    --cl-canvas: #eef1f6;
+    --cl-surface: rgba(255, 255, 255, 0.74);
+    --cl-sidebar: rgba(255, 255, 255, 0.62);
+    --cl-veil: rgba(15, 23, 42, 0.045);
+    --cl-ink: #14171f;
+    --cl-muted: #5a6475;
+    --cl-silver: #8c95a6;
+    --cl-hairline: rgba(15, 23, 42, 0.07);
+
+    /* NetEase Classic Vermilion Red Accent */
+    --cl-primary: #e02d3e;
+    --cl-primary-hover: #c81e30;
+    --cl-primary-soft: rgba(224, 45, 62, 0.11);
+    --cl-primary-border: rgba(224, 45, 62, 0.24);
+    --cl-primary-shadow: rgba(224, 45, 62, 0.28);
     --cl-coral: #f43f5e;
-    --cl-accent: #2563eb;
-    --cl-accent-soft: #eff6ff;
+    --cl-accent: #e02d3e;
+    --cl-accent-soft: rgba(224, 45, 62, 0.11);
+
+    /* Optical Liquid Glass Tokens — Daylight */
+    --cl-glass-island-bg: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.78),
+      rgba(255, 255, 255, 0.60)
+    );
+    --cl-glass-island-border: rgba(255, 255, 255, 0.88);
+    --cl-glass-island-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    --cl-glass-island-shadow: 0 12px 32px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.035);
+
+    --cl-glass-capsule-bg: linear-gradient(
+      140deg,
+      rgba(255, 255, 255, 0.84),
+      rgba(255, 255, 255, 0.66)
+    );
+    --cl-glass-capsule-border: rgba(255, 255, 255, 0.92);
+    --cl-glass-capsule-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.98);
+    --cl-glass-capsule-shadow: 0 10px 28px rgba(15, 23, 42, 0.085), 0 1px 3px rgba(15, 23, 42, 0.045);
+
+    --cl-glass-pill-bg: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.80),
+      rgba(255, 255, 255, 0.58)
+    );
+    --cl-glass-pill-hover: rgba(255, 255, 255, 0.94);
+    --cl-glass-pill-border: rgba(255, 255, 255, 0.88);
+
+    --cl-glass-card-bg: rgba(255, 255, 255, 0.64);
+    --cl-glass-card-hover: rgba(255, 255, 255, 0.86);
+    --cl-glass-card-border: rgba(255, 255, 255, 0.84);
+
+    --cl-glass-popover-bg: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.92),
+      rgba(255, 255, 255, 0.82)
+    );
+    --cl-glass-popover-border: rgba(255, 255, 255, 0.95);
+    --cl-glass-popover-shadow: 0 20px 48px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+
+    --cl-row-hover: rgba(255, 255, 255, 0.62);
+    --cl-slider-track: rgba(15, 23, 42, 0.10);
+    --cl-slider-ink: #14171f;
 
     font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI",
       "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei",
       sans-serif;
     color-scheme: light;
+  }
+
+  :root[data-theme="dark"] {
+    /* Midnight Smoked Liquid Glass */
+    --cl-canvas: #0d1017;
+    --cl-surface: rgba(26, 32, 46, 0.62);
+    --cl-sidebar: rgba(22, 27, 40, 0.60);
+    --cl-veil: rgba(255, 255, 255, 0.065);
+    --cl-ink: #f4f6fa;
+    --cl-muted: #a3aebf;
+    --cl-silver: #6e7a8e;
+    --cl-hairline: rgba(255, 255, 255, 0.085);
+
+    /* NetEase Luminous Vermilion Red — Dark Mode */
+    --cl-primary: #ff4b5c;
+    --cl-primary-hover: #ff6372;
+    --cl-primary-soft: rgba(255, 75, 92, 0.17);
+    --cl-primary-border: rgba(255, 75, 92, 0.34);
+    --cl-primary-shadow: rgba(255, 75, 92, 0.34);
+    --cl-coral: #ff5668;
+    --cl-accent: #ff4b5c;
+    --cl-accent-soft: rgba(255, 75, 92, 0.17);
+
+    /* Optical Liquid Glass Tokens — Midnight */
+    --cl-glass-island-bg: linear-gradient(
+      145deg,
+      rgba(30, 37, 52, 0.78),
+      rgba(20, 25, 37, 0.64)
+    );
+    --cl-glass-island-border: rgba(255, 255, 255, 0.14);
+    --cl-glass-island-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    --cl-glass-island-shadow: 0 16px 42px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24);
+
+    --cl-glass-capsule-bg: linear-gradient(
+      140deg,
+      rgba(36, 44, 62, 0.84),
+      rgba(24, 30, 44, 0.72)
+    );
+    --cl-glass-capsule-border: rgba(255, 255, 255, 0.17);
+    --cl-glass-capsule-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+    --cl-glass-capsule-shadow: 0 14px 38px rgba(0, 0, 0, 0.44), 0 1px 3px rgba(0, 0, 0, 0.28);
+
+    --cl-glass-pill-bg: linear-gradient(
+      135deg,
+      rgba(44, 53, 74, 0.76),
+      rgba(30, 36, 52, 0.64)
+    );
+    --cl-glass-pill-hover: rgba(58, 69, 96, 0.86);
+    --cl-glass-pill-border: rgba(255, 255, 255, 0.16);
+
+    --cl-glass-card-bg: rgba(255, 255, 255, 0.055);
+    --cl-glass-card-hover: rgba(255, 255, 255, 0.10);
+    --cl-glass-card-border: rgba(255, 255, 255, 0.11);
+
+    --cl-glass-popover-bg: linear-gradient(
+      145deg,
+      rgba(34, 41, 58, 0.92),
+      rgba(22, 27, 40, 0.88)
+    );
+    --cl-glass-popover-border: rgba(255, 255, 255, 0.16);
+    --cl-glass-popover-shadow: 0 24px 56px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32);
+
+    --cl-row-hover: rgba(255, 255, 255, 0.07);
+    --cl-slider-track: rgba(255, 255, 255, 0.16);
+    --cl-slider-ink: #f4f6fa;
+
+    color-scheme: dark;
   }
 
   html,
@@ -176,62 +293,109 @@
   animation: popover-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* ==================== Optical Liquid Glass Surfaces ==================== */
+/* 主界面浮岛/顶栏/底栏下方本身是柔和漫反射渐变底图，直接用高透光渐变+高光描边即可呈现液态玻璃通透感，
+   避免在 WebKitGTK 下创建大面积 backdrop-filter 离屏模糊层导致卡顿与 NVIDIA 合成白屏。 */
+
+.glass-island {
+  background: var(--cl-glass-island-bg);
+  border: 1px solid var(--cl-glass-island-border);
+  box-shadow: var(--cl-glass-island-sheen), var(--cl-glass-island-shadow);
+}
+
+.glass-capsule,
 .liquid-glass {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.78),
-    rgba(255, 255, 255, 0.52)
-  );
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.82);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 12px 36px rgba(15, 23, 42, 0.1),
-    0 1px 2px rgba(15, 23, 42, 0.05);
+  background: var(--cl-glass-capsule-bg);
+  border: 1px solid var(--cl-glass-capsule-border);
+  box-shadow: var(--cl-glass-capsule-sheen), var(--cl-glass-capsule-shadow);
 }
 
 .liquid-glass-pill {
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.58),
-    rgba(255, 255, 255, 0.34)
-  );
-  backdrop-filter: blur(20px) saturate(185%);
-  -webkit-backdrop-filter: blur(20px) saturate(185%);
-  border: 1px solid rgba(255, 255, 255, 0.78);
+  background: var(--cl-glass-pill-bg);
+  border: 1px solid var(--cl-glass-pill-border);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 6px 20px rgba(15, 23, 42, 0.08);
+    var(--cl-glass-capsule-sheen),
+    0 4px 14px rgba(15, 23, 42, 0.055);
+}
+
+.liquid-glass-pill:hover {
+  background: var(--cl-glass-pill-hover);
 }
 
 .liquid-glass-popover {
-  background: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.88),
-    rgba(255, 255, 255, 0.76)
-  );
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: var(--cl-glass-popover-bg);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  border: 1px solid var(--cl-glass-popover-border);
+  box-shadow: var(--cl-glass-capsule-sheen), var(--cl-glass-popover-shadow);
+}
+
+.glass-card {
+  background: var(--cl-glass-card-bg);
+  border: 1px solid var(--cl-glass-card-border);
+  box-shadow: var(--cl-glass-island-sheen), 0 6px 20px rgba(15, 23, 42, 0.05);
+}
+
+.glass-card:hover {
+  background: var(--cl-glass-card-hover);
+}
+
+.glass-nav-active {
+  background: var(--cl-primary-soft);
+  border: 1px solid var(--cl-primary-border);
+  color: var(--cl-primary);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 18px 44px rgba(15, 23, 42, 0.14),
-    0 2px 6px rgba(15, 23, 42, 0.05);
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 4px 14px rgba(224, 45, 62, 0.08);
+}
+
+.glass-cta {
+  background: linear-gradient(180deg, #f23e4f 0%, #d92335 100%);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 8px 22px var(--cl-primary-shadow);
+  transition: transform 150ms ease, filter 180ms ease, box-shadow 180ms ease;
+}
+
+.glass-cta:hover {
+  filter: brightness(1.05);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 10px 26px var(--cl-primary-shadow);
+}
+
+.glass-cta:active {
+  transform: scale(0.97);
+}
+
+.glass-input {
+  background: var(--cl-glass-pill-bg);
+  border: 1px solid var(--cl-glass-pill-border);
+  color: var(--cl-ink);
+  box-shadow: var(--cl-glass-capsule-sheen), 0 4px 14px rgba(15, 23, 42, 0.05);
+}
+
+.glass-input:focus,
+.glass-input:focus-within {
+  border-color: var(--cl-primary-border);
+  box-shadow:
+    var(--cl-glass-capsule-sheen),
+    0 0 0 3px var(--cl-primary-soft),
+    0 6px 18px rgba(15, 23, 42, 0.075);
 }
 
 .liquid-vinyl-ring {
   background: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.52),
-    rgba(255, 255, 255, 0.22)
+    rgba(255, 255, 255, 0.56),
+    rgba(255, 255, 255, 0.26)
   );
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.85);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 18px 48px rgba(15, 23, 42, 0.1);
+    0 18px 44px rgba(15, 23, 42, 0.1);
 }
 
 .lyric-fade-mask {
@@ -334,8 +498,6 @@
   background-color: var(--np-hover);
   color: var(--np-fg);
   border: 1px solid var(--np-border);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
 .np-glass-btn:hover {
@@ -346,23 +508,21 @@
   background-color: var(--np-surface);
   color: var(--np-fg);
   border: 1px solid var(--np-border);
-  backdrop-filter: blur(28px) saturate(140%);
-  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
 }
 
 .np-vinyl-ring {
   background: linear-gradient(
     145deg,
-    rgba(255, 255, 255, 0.14),
-    rgba(255, 255, 255, 0.04)
+    rgba(255, 255, 255, 0.16),
+    rgba(255, 255, 255, 0.05)
   );
-  backdrop-filter: blur(16px) saturate(130%);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 24px 60px rgba(0, 0, 0, 0.46);
+    0 24px 56px rgba(0, 0, 0, 0.46);
 }
 
 .np-vinyl-grooves {
@@ -384,7 +544,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .np-lyric-row,
-  .np-word-sweep {
+  .np-word-sweep,
+  .animate-orb-a,
+  .animate-orb-b {
     transition: none !important;
     animation: none !important;
   }

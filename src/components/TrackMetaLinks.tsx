@@ -14,7 +14,7 @@ export function TrackMetaLinks({
   showAlbum = true,
   disabled = false,
   onBeforeNavigate,
-  className = "truncate text-xs text-[#6B7280]",
+  className = "truncate text-xs text-[var(--cl-muted)]",
 }: TrackMetaLinksProps) {
   const openArtist = useLibraryStore((s) => s.openArtist);
   const openAlbum = useLibraryStore((s) => s.openAlbum);
@@ -60,7 +60,7 @@ export function TrackMetaLinks({
             type="button"
             onClick={(e) => handleArtistClick(e, artist, i)}
             onDoubleClick={(e) => e.stopPropagation()}
-            className="transition hover:text-[#2563EB] hover:underline"
+            className="transition hover:text-[var(--cl-primary)] hover:underline"
           >
             {artist}
           </button>
@@ -74,7 +74,7 @@ export function TrackMetaLinks({
             type="button"
             onClick={handleAlbumClick}
             onDoubleClick={(e) => e.stopPropagation()}
-            className="transition hover:text-[#2563EB] hover:underline"
+            className="transition hover:text-[var(--cl-primary)] hover:underline"
           >
             {track.album}
           </button>

@@ -66,25 +66,27 @@ const SearchRow = memo(function SearchRow({
       style={{ height: ROW_HEIGHT }}
       onDoubleClick={() => void api.playTrack(track)}
       onContextMenu={(e) => onContextMenu(e, track)}
-      className={`group flex select-none items-center justify-between rounded-xl px-3 transition-colors ${
-        isCurrent ? "bg-blue-50/80" : "hover:bg-[#F3F4F6]/80"
+      className={`group flex select-none items-center justify-between rounded-[14px] px-3 transition-colors ${
+        isCurrent
+          ? "glass-nav-active"
+          : "border border-transparent hover:bg-[var(--cl-row-hover)]"
       } ${!track.available ? "opacity-45" : ""}`}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-zinc-400">
+        <span className="font-mono-num flex w-7 shrink-0 items-center justify-end text-xs text-[var(--cl-silver)]">
           {isCurrent ? <EqualizerBars playing={isPlaying} /> : idx + 1}
         </span>
         <CoverImage
           src={track.cover_url}
           size={80}
           alt={track.name}
-          className="h-9 w-9 shrink-0 rounded-lg object-cover"
-          placeholderClassName="h-9 w-9 shrink-0 rounded-lg"
+          className="h-9 w-9 shrink-0 rounded-[10px] object-cover ring-1 ring-black/[0.06] dark:ring-white/10"
+          placeholderClassName="h-9 w-9 shrink-0 rounded-[10px]"
         />
         <div className="min-w-0 flex-1">
           <div
             className={`truncate text-[13px] font-medium ${
-              isCurrent ? "text-[#2563EB]" : "text-[#18181B]"
+              isCurrent ? "font-semibold text-[var(--cl-primary)]" : "text-[var(--cl-ink)]"
             }`}
           >
             {track.name}
@@ -99,8 +101,8 @@ const SearchRow = memo(function SearchRow({
           title={isLiked ? "取消喜欢" : "喜欢"}
           className={`rounded-lg p-1.5 transition active:scale-90 ${
             isLiked
-              ? "text-[#E02D3E] hover:bg-[#FFF1F2]"
-              : "opacity-0 text-zinc-400 hover:bg-zinc-200/70 hover:text-[#E02D3E] group-hover:opacity-100 focus-visible:opacity-100"
+              ? "text-[var(--cl-primary)] hover:bg-[var(--cl-primary-soft)]"
+              : "opacity-0 text-[var(--cl-silver)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] group-hover:opacity-100 focus-visible:opacity-100 dark:hover:bg-white/10"
           }`}
         >
           <Heart className={`h-3.5 w-3.5 ${isLiked ? "fill-current" : ""}`} />
@@ -109,40 +111,40 @@ const SearchRow = memo(function SearchRow({
           <button
             onClick={() => void api.playTrack(track)}
             title="插播"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
           </button>
           <button
             onClick={() => void api.enqueueNext(track)}
             title="下一首播放"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => void api.enqueueTail(track)}
             title="加入播放队列"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#18181B]"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
           >
             <ListPlus className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => onCollect(track)}
             title="收藏到歌单"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => onComment(track)}
             title="查看评论"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-[#2563EB]"
+            className="rounded-lg p-1.5 text-[var(--cl-muted)] hover:bg-black/[0.06] hover:text-[var(--cl-primary)] dark:hover:bg-white/10"
           >
             <MessageSquare className="h-3.5 w-3.5" />
           </button>
         </div>
-        <span className="font-mono-num w-12 text-right text-xs text-zinc-400">
+        <span className="font-mono-num w-12 text-right text-xs text-[var(--cl-silver)]">
           {formatDuration(track.duration_ms)}
         </span>
       </div>
@@ -304,28 +306,28 @@ export function SearchView() {
     <main
       ref={scrollRef}
       onScroll={handleScroll}
-      className="flex-1 overflow-y-auto px-6 pb-28 pt-2 scroll-pb-28 scroll-pt-3"
+      className="flex-1 overflow-y-auto px-6 pb-6 pt-6 scroll-pb-6 scroll-pt-4"
     >
-      <div className="rounded-[24px] border border-[#E6E8EC]/80 bg-white p-6 shadow-[0_4px_24px_rgba(15,23,42,0.04)]">
+      <div>
         {!searchKeyword ? (
           <div className="mx-auto max-w-2xl py-8">
-            <h2 className="text-xl font-bold tracking-tight text-[#18181B]">
+            <h2 className="text-xl font-bold tracking-tight text-[var(--cl-ink)]">
               搜索音乐
             </h2>
-            <p className="mt-1 text-xs text-[#6B7280]">
+            <p className="mt-1 text-xs text-[var(--cl-muted)]">
               在上方输入歌曲名、歌手、专辑或歌单名称，按回车或点击「搜索」
             </p>
 
             {searchHistory.length > 0 && (
               <div className="mt-8">
                 <div className="mb-3 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-500">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--cl-muted)]">
                     <Clock className="h-3.5 w-3.5" />
                     最近搜索
                   </span>
                   <button
                     onClick={clearSearchHistory}
-                    className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-[#E02D3E]"
+                    className="inline-flex items-center gap-1 text-xs text-[var(--cl-silver)] hover:text-[var(--cl-primary)]"
                   >
                     <Trash2 className="h-3 w-3" />
                     清空
@@ -335,17 +337,17 @@ export function SearchView() {
                   {searchHistory.map((kw) => (
                     <div
                       key={kw}
-                      className="group inline-flex items-center gap-1 rounded-full border border-[#E6E8EC] bg-[#F8F9FB] py-1.5 pl-3.5 pr-2 text-xs text-zinc-700 transition hover:border-[#E02D3E]/40 hover:bg-[#FFF1F2]"
+                      className="liquid-glass-pill group inline-flex items-center gap-1 rounded-full py-1.5 pl-3.5 pr-2 text-xs text-[var(--cl-ink)] transition"
                     >
                       <button
                         onClick={() => void search(kw)}
-                        className="hover:text-[#E02D3E]"
+                        className="hover:text-[var(--cl-primary)]"
                       >
                         {kw}
                       </button>
                       <button
                         onClick={() => removeSearchHistory(kw)}
-                        className="rounded-full p-0.5 text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700"
+                        className="rounded-full p-0.5 text-[var(--cl-silver)] hover:bg-black/[0.06] hover:text-[var(--cl-ink)] dark:hover:bg-white/10"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -357,12 +359,12 @@ export function SearchView() {
           </div>
         ) : (
           <>
-            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div>
-                <h2 className="text-xl font-bold tracking-tight text-[#18181B]">
+                <h2 className="text-xl font-bold tracking-tight text-[var(--cl-ink)]">
                   搜索 "{searchKeyword}"
                 </h2>
-                <p className="mt-1 text-xs text-[#6B7280]">
+                <p className="mt-1 text-xs text-[var(--cl-muted)]">
                   已显示{" "}
                   <span className="font-mono-num">{activeCount}</span> /{" "}
                   <span className="font-mono-num">{activeTotal}</span>{" "}
@@ -371,7 +373,7 @@ export function SearchView() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5 rounded-full border border-[#E6E8EC] bg-[#F8F9FB] p-1">
+              <div className="liquid-glass-pill flex items-center gap-1 rounded-full p-1">
                 {SEARCH_TABS.map((tab) => {
                   const active = searchTab === tab.key;
                   return (
@@ -381,8 +383,8 @@ export function SearchView() {
                       onClick={() => void setSearchTab(tab.key)}
                       className={`rounded-full px-3.5 py-1 text-xs font-medium transition ${
                         active
-                          ? "bg-[#18181B] text-white shadow-2xs"
-                          : "text-zinc-600 hover:text-[#18181B]"
+                          ? "glass-cta"
+                          : "text-[var(--cl-muted)] hover:text-[var(--cl-ink)]"
                       }`}
                     >
                       {tab.label}
@@ -393,12 +395,12 @@ export function SearchView() {
             </div>
 
             {error && (
-              <div className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600">
+              <div className="mb-4 flex items-center justify-between rounded-2xl border border-[var(--cl-primary-border)] bg-[var(--cl-primary-soft)] px-4 py-3 text-xs text-[var(--cl-primary)]">
                 <span>{error}</span>
                 <button
                   type="button"
                   onClick={() => void search(searchKeyword, searchTab)}
-                  className="ml-3 shrink-0 rounded-lg bg-white px-2.5 py-1 font-medium text-red-600 shadow-2xs hover:bg-red-100/60"
+                  className="liquid-glass-pill ml-3 shrink-0 rounded-full px-3 py-1 font-medium text-[var(--cl-primary)]"
                 >
                   重试
                 </button>
@@ -406,11 +408,11 @@ export function SearchView() {
             )}
 
             {loadingSearch ? (
-              <div className="py-16 text-center text-xs text-zinc-400">
+              <div className="py-16 text-center text-xs text-[var(--cl-silver)]">
                 正在搜索...
               </div>
             ) : activeCount === 0 ? (
-              <div className="py-16 text-center text-xs text-zinc-400">
+              <div className="py-16 text-center text-xs text-[var(--cl-silver)]">
                 未找到与 "{searchKeyword}" 相关的结果
               </div>
             ) : (
@@ -453,25 +455,25 @@ export function SearchView() {
                         key={artist.id}
                         type="button"
                         onClick={() => void openArtist(artist.id)}
-                        className="group flex flex-col items-center rounded-2xl border border-[#E6E8EC]/80 bg-[#F8F9FB]/60 p-4 text-center transition hover:border-[#2563EB]/30 hover:bg-white hover:shadow-md active:scale-[0.98]"
+                        className="glass-card group flex flex-col items-center rounded-[22px] p-4 text-center transition hover:-translate-y-0.5 active:scale-[0.98]"
                       >
                         <CoverImage
                           src={artist.avatar_url}
                           size={200}
                           alt={artist.name}
-                          className="h-24 w-24 rounded-full border border-[#E6E8EC] object-cover shadow-xs"
+                          className="h-24 w-24 rounded-full object-cover shadow-sm ring-2 ring-white/70 dark:ring-white/15"
                           placeholderClassName="h-24 w-24 rounded-full"
-                          fallbackIcon={<User className="h-8 w-8 text-zinc-400" />}
+                          fallbackIcon={<User className="h-8 w-8 text-[var(--cl-silver)]" />}
                         />
-                        <div className="mt-3 w-full truncate text-[13px] font-semibold text-[#18181B] group-hover:text-[#2563EB]">
+                        <div className="mt-3 w-full truncate text-[13px] font-semibold text-[var(--cl-ink)] group-hover:text-[var(--cl-primary)]">
                           {artist.name}
                         </div>
                         {artist.alias.length > 0 && (
-                          <div className="mt-0.5 w-full truncate text-[11px] text-zinc-500">
+                          <div className="mt-0.5 w-full truncate text-[11px] text-[var(--cl-muted)]">
                             {artist.alias[0]}
                           </div>
                         )}
-                        <div className="mt-1 text-[11px] text-zinc-400">
+                        <div className="mt-1 text-[11px] text-[var(--cl-silver)]">
                           {artist.music_count} 首 · {artist.album_count} 专辑
                         </div>
                       </button>
@@ -486,23 +488,23 @@ export function SearchView() {
                         key={album.id}
                         type="button"
                         onClick={() => void openAlbum(album.id)}
-                        className="group rounded-2xl border border-[#E6E8EC]/80 bg-[#F8F9FB]/60 p-3 text-left transition hover:border-[#2563EB]/30 hover:bg-white hover:shadow-md active:scale-[0.98]"
+                        className="glass-card group rounded-[22px] p-3 text-left transition hover:-translate-y-0.5 active:scale-[0.98]"
                       >
                         <CoverImage
                           src={album.cover_url}
                           size={220}
                           alt={album.name}
-                          className="aspect-square w-full rounded-xl object-cover shadow-xs"
-                          placeholderClassName="aspect-square w-full rounded-xl"
-                          fallbackIcon={<Disc3 className="h-8 w-8 text-zinc-400" />}
+                          className="aspect-square w-full rounded-[16px] object-cover shadow-sm"
+                          placeholderClassName="aspect-square w-full rounded-[16px]"
+                          fallbackIcon={<Disc3 className="h-8 w-8 text-[var(--cl-silver)]" />}
                         />
-                        <div className="mt-2.5 truncate text-[13px] font-semibold text-[#18181B] group-hover:text-[#2563EB]">
+                        <div className="mt-2.5 truncate text-[13px] font-semibold text-[var(--cl-ink)] group-hover:text-[var(--cl-primary)]">
                           {album.name}
                         </div>
-                        <div className="mt-0.5 truncate text-[11px] text-zinc-500">
+                        <div className="mt-0.5 truncate text-[11px] text-[var(--cl-muted)]">
                           {album.artist_name || "未知歌手"}
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between text-[11px] text-zinc-400">
+                        <div className="mt-0.5 flex items-center justify-between text-[11px] text-[var(--cl-silver)]">
                           <span>{formatYear(album.publish_time)}</span>
                           <span>{album.track_count} 首</span>
                         </div>
@@ -537,7 +539,7 @@ export function SearchView() {
                     <button
                       onClick={() => void loadMoreSearch()}
                       disabled={loadingMoreSearch}
-                      className="rounded-full border border-[#E6E8EC] bg-[#F8F9FB] px-6 py-2 text-xs font-medium text-zinc-700 transition hover:bg-[#ECEEF2] active:scale-[0.97] disabled:opacity-50"
+                      className="liquid-glass-pill rounded-full px-6 py-2 text-xs font-medium text-[var(--cl-ink)] transition active:scale-[0.97] disabled:opacity-50"
                     >
                       {loadingMoreSearch ? "正在加载更多..." : "加载更多结果"}
                     </button>
