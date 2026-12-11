@@ -42,9 +42,20 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install Linux build dependencies
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          set -euo pipefail
+          # Keep only official Ubuntu repositories to avoid failures from expired third-party PPAs
+          if [[ -s /etc/apt/sources.list ]]; then
+            sudo rm -rf /etc/apt/sources.list.d/*
+          fi
+          if ! sudo apt-get update 2>&1 | tee /tmp/apt-update.log; then
+            echo "::error::apt-get update failed: $(tail -n 10 /tmp/apt-update.log | tr '\n' ' ')"
+            exit 1
+          fi
+          # Remove pre-installed slotted LLVM libunwind-*-dev packages that conflict with libunwind-dev (required by libgstreamer1.0-dev)
+          sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y 'libunwind-*-dev' || true
+          if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
             curl \
@@ -58,10 +69,10 @@ jobs:
             libssl-dev \
             libxdo-dev \
             libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
-            gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good \
-            gstreamer1.0-libav
+            libgstreamer-plugins-base1.0-dev 2>&1 | tee /tmp/apt-install.log; then
+            echo "::error::apt-get install failed: $(tail -n 20 /tmp/apt-install.log | tr '\n' ' ')"
+            exit 1
+          fi
 
       - name: Resolve release tag and version
         id: meta
