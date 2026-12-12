@@ -31,6 +31,15 @@ export function QueueDrawer() {
     return () => ro.disconnect();
   }, [queueOpen]);
 
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
   const handleScroll = useCallback(() => {
     if (rafRef.current !== null) return;
     rafRef.current = window.requestAnimationFrame(() => {

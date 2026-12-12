@@ -192,10 +192,59 @@ function ImmersiveTimeline({
   );
 }
 
+const IMMERSIVE_QUEUE_ROW_HEIGHT = 64;
+const IMMERSIVE_QUEUE_OVERSCAN = 5;
+
 function ImmersiveQueuePanel() {
   const queue = usePlayerStore((s) => s.snapshot.queue);
   const currentIndex = usePlayerStore((s) => s.snapshot.current_index);
   const isPlaying = usePlayerStore((s) => s.snapshot.status === "playing");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number>(0);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(520);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setViewportHeight(el.clientHeight || 520);
+    update();
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  const handleScroll = () => {
+    if (rafRef.current) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = 0;
+      if (scrollRef.current) {
+        setScrollTop(scrollRef.current.scrollTop);
+      }
+    });
+  };
+
+  const totalHeight = queue.length * IMMERSIVE_QUEUE_ROW_HEIGHT;
+  const startIdx = Math.max(
+    0,
+    Math.floor(scrollTop / IMMERSIVE_QUEUE_ROW_HEIGHT) - IMMERSIVE_QUEUE_OVERSCAN
+  );
+  const endIdx = Math.min(
+    queue.length,
+    Math.ceil((scrollTop + viewportHeight) / IMMERSIVE_QUEUE_ROW_HEIGHT) +
+      IMMERSIVE_QUEUE_OVERSCAN
+  );
+  const visibleSlice = queue.slice(startIdx, endIdx);
 
   return (
     <div className="flex h-full min-h-0 flex-col px-2">
@@ -221,7 +270,11 @@ function ImmersiveQueuePanel() {
         )}
       </div>
 
-      <div className="np-lyric-mask min-h-0 flex-1 overflow-y-auto px-1 pb-12">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="np-lyric-mask min-h-0 flex-1 overflow-y-auto px-1 pb-12"
+      >
         {queue.length === 0 ? (
           <div
             className="flex h-full flex-col items-center justify-center gap-2 text-sm"
@@ -231,22 +284,28 @@ function ImmersiveQueuePanel() {
             <span>播放队列为空</span>
           </div>
         ) : (
-          <div className="space-y-1">
-            {queue.map((item, idx) => {
+          <div className="relative w-full" style={{ height: `${totalHeight}px` }}>
+            {visibleSlice.map((item, offset) => {
+              const idx = startIdx + offset;
               const active = idx === currentIndex;
               return (
                 <div
                   key={`${item.id}-${idx}`}
                   onClick={() => void api.playPlaylist(queue, idx)}
-                  style={
-                    active
+                  style={{
+                    position: "absolute",
+                    top: `${idx * IMMERSIVE_QUEUE_ROW_HEIGHT}px`,
+                    left: 0,
+                    right: 0,
+                    height: `${IMMERSIVE_QUEUE_ROW_HEIGHT - 4}px`,
+                    ...(active
                       ? {
                           backgroundColor: "var(--np-hover)",
                           borderColor: "var(--np-border)",
                         }
-                      : undefined
-                  }
-                  className={`group flex cursor-pointer items-center gap-3 rounded-2xl border border-transparent px-3 py-2.5 transition ${
+                      : {}),
+                  }}
+                  className={`group flex cursor-pointer items-center gap-3 rounded-2xl border border-transparent px-3 transition ${
                     active ? "" : "hover:bg-white/[0.08]"
                   }`}
                 >
@@ -302,11 +361,67 @@ function ImmersiveQueuePanel() {
   );
 }
 
+function ImmersiveVolumeControl() {
+  const volume = usePlayerStore((s) => s.snapshot.volume);
+  const [volumeAdjusting, setVolumeAdjusting] = useState(false);
+  const lastVolRef = useRef(volume);
+  lastVolRef.current = volume;
+
+  const handleVolumeChange = useCallback((val: number) => {
+    const rounded = Math.max(0, Math.min(100, Math.round(val)));
+    if (rounded === lastVolRef.current) return;
+    lastVolRef.current = rounded;
+    void api.setVolume(rounded);
+  }, []);
+
+  return (
+    <div className="flex items-center gap-3 pt-0.5">
+      <Volume1
+        className="h-4 w-4 shrink-0"
+        strokeWidth={1.75}
+        style={{
+          color: volumeAdjusting ? "var(--np-fg)" : "var(--np-muted)",
+          transform: volumeAdjusting ? "scale(1.22)" : "scale(1)",
+          transition: volumeAdjusting
+            ? "transform 220ms cubic-bezier(0.32, 0.41, 0.52, 0.94), color 220ms ease"
+            : "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease",
+        }}
+      />
+      <ImmersiveSlider
+        value={volume}
+        max={100}
+        onChange={handleVolumeChange}
+        onAdjustingChange={setVolumeAdjusting}
+        ariaLabel="音量"
+        size="volume"
+        className="flex-1"
+      />
+      <Volume2
+        className="h-4 w-4 shrink-0"
+        strokeWidth={1.75}
+        style={{
+          color: volumeAdjusting ? "var(--np-fg)" : "var(--np-muted)",
+          transform: volumeAdjusting ? "scale(1.22)" : "scale(1)",
+          transition: volumeAdjusting
+            ? "transform 220ms cubic-bezier(0.32, 0.41, 0.52, 0.94), color 220ms ease"
+            : "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease",
+        }}
+      />
+    </div>
+  );
+}
+
 export function NowPlayingView() {
   const detailOpen = usePlayerStore((s) => s.detailOpen);
   const setDetailOpen = usePlayerStore((s) => s.setDetailOpen);
-  const snapshot = usePlayerStore((s) => s.snapshot);
-  const likedIds = useLibraryStore((s) => s.likedIds);
+  const currentTrack = usePlayerStore((s) => s.snapshot.current_track);
+  const status = usePlayerStore((s) => s.snapshot.status);
+  const actualQuality = usePlayerStore((s) => s.snapshot.actual_quality);
+  const preferredQuality = usePlayerStore((s) => s.snapshot.preferred_quality);
+  const playMode = usePlayerStore((s) => s.snapshot.play_mode);
+  const isLiked = useLibraryStore((s) =>
+    currentTrack ? s.likedIds.has(currentTrack.id) : false
+  );
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openCollectModal = useLibraryStore((s) => s.openCollectModal);
   const search = useLibraryStore((s) => s.search);
@@ -315,7 +430,6 @@ export function NowPlayingView() {
 
   const [prefs, setPrefs] = useState<NowPlayingPrefs>(loadPrefs);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [volumeAdjusting, setVolumeAdjusting] = useState(false);
   const [lyricMeta, setLyricMeta] = useState({
     hasTranslation: false,
     hasRomaji: false,
@@ -338,23 +452,20 @@ export function NowPlayingView() {
   const activeAnimsRef = useRef<Animation[]>([]);
   const flightNodeRef = useRef<HTMLDivElement | null>(null);
   const hiddenElsRef = useRef<HTMLElement[]>([]);
-  const lastTrackRef = useRef(snapshot.current_track);
+  const lastTrackRef = useRef(currentTrack);
   const prevRenderedTrackIdRef = useRef<number | null>(null);
 
-  if (snapshot.current_track) {
-    lastTrackRef.current = snapshot.current_track;
+  if (currentTrack) {
+    lastTrackRef.current = currentTrack;
   }
-  const track = snapshot.current_track ?? lastTrackRef.current;
+  const track = currentTrack ?? lastTrackRef.current;
 
-  // 切歌时提前预热 540px 高清封面与深色主题色板，展开播放页时零延迟命中缓存
+  // 清空队列导致当前无曲目时自动关闭沉浸播放页，避免展示残留歌曲
   useEffect(() => {
-    const coverUrl = snapshot.current_track?.cover_url;
-    if (!coverUrl) return;
-    prefetchCovers([coverUrl], 540);
-    if (!getCachedImmersiveTheme(coverUrl)) {
-      void extractImmersiveTheme(coverUrl);
+    if (detailOpen && !currentTrack) {
+      setDetailOpen(false);
     }
-  }, [snapshot.current_track?.cover_url]);
+  }, [detailOpen, currentTrack, setDetailOpen]);
 
   const [theme, setTheme] = useState<ImmersiveTheme>(() =>
     track?.cover_url
@@ -377,16 +488,18 @@ export function NowPlayingView() {
     []
   );
 
-  // 提取封面深色自适应配色与 5 色流体色板
+  // 切歌时统一预热 540px 高清封面并提取深色自适应配色与 5 色流体色板（去重单次请求）
   useEffect(() => {
-    if (!track?.cover_url) return;
+    const coverUrl = track?.cover_url;
+    if (!coverUrl) return;
     let active = true;
-    const cached = getCachedImmersiveTheme(track.cover_url);
+    prefetchCovers([coverUrl], 540);
+    const cached = getCachedImmersiveTheme(coverUrl);
     if (cached) {
       setTheme(cached);
       return;
     }
-    void extractImmersiveTheme(track.cover_url).then((next) => {
+    void extractImmersiveTheme(coverUrl).then((next) => {
       if (active) setTheme(next);
     });
     return () => {
@@ -678,9 +791,11 @@ export function NowPlayingView() {
       );
     }
 
+    let aborted = false;
     const donePromise = flightAnim?.finished ?? Promise.resolve();
     void donePromise.then(
       () => {
+        if (aborted) return;
         for (const el of hiddenElsRef.current) {
           el.style.visibility = "";
         }
@@ -692,6 +807,9 @@ export function NowPlayingView() {
       },
       () => {}
     );
+    return () => {
+      aborted = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rendered, isClosing]);
 
@@ -801,11 +919,14 @@ export function NowPlayingView() {
 
   useEffect(() => cleanupTransition, [cleanupTransition]);
 
-  // 仅当沉浸式全屏播放页打开、用户开启音波开关且窗口可见时启用后端实时 FFT 频谱，离开或隐藏时自动关闭以零额外开销
+  const isPlaying = status === "playing";
+
+  // 仅当沉浸式全屏播放页打开、正在播放、用户开启音波开关且窗口可见时启用后端实时 FFT 频谱，暂停/离开/隐藏时自动关闭实现零额外开销
   useEffect(() => {
     const syncSpectrum = () => {
       const visible = document.visibilityState !== "hidden";
-      const shouldEnable = rendered && !isClosing && prefs.showSpectrum && visible;
+      const shouldEnable =
+        rendered && !isClosing && isPlaying && prefs.showSpectrum && visible;
       void api.setSpectrumEnabled(shouldEnable);
     };
     syncSpectrum();
@@ -813,7 +934,7 @@ export function NowPlayingView() {
     return () => {
       document.removeEventListener("visibilitychange", syncSpectrum);
     };
-  }, [rendered, isClosing, prefs.showSpectrum]);
+  }, [rendered, isClosing, isPlaying, prefs.showSpectrum]);
 
   useEffect(() => {
     return () => {
@@ -823,14 +944,12 @@ export function NowPlayingView() {
 
   if (!rendered || !track) return null;
 
-  const isPlaying = snapshot.status === "playing";
-  const aq = snapshot.actual_quality;
-  const isLiked = likedIds.has(track.id);
+  const aq = actualQuality;
   const pureCover = prefs.rightPanel === "none";
 
   const cycleMode = () => {
     const order: PlayMode[] = ["sequence", "repeat_one", "shuffle"];
-    const next = order[(order.indexOf(snapshot.play_mode) + 1) % order.length];
+    const next = order[(order.indexOf(playMode) + 1) % order.length];
     void api.setPlayMode(next);
   };
 
@@ -877,6 +996,7 @@ export function NowPlayingView() {
           coverUrl={track.cover_url}
           theme={theme}
           active={rendered && !isClosing}
+          isPlaying={isPlaying}
         />
       </div>
 
@@ -904,7 +1024,7 @@ export function NowPlayingView() {
         {/* 右上角：无框音质切换 + 无框外观设置图标 */}
         <div className="flex min-w-0 flex-1 items-center justify-end gap-3.5">
           <QualityMenu
-            value={snapshot.preferred_quality}
+            value={preferredQuality}
             onChange={(level) => void api.setQuality(level)}
             placement="down"
             variant="immersive"
@@ -1321,13 +1441,13 @@ export function NowPlayingView() {
                 aria-label="切换播放模式"
                 style={{
                   color:
-                    snapshot.play_mode === "sequence" ? "var(--np-muted)" : "var(--np-fg)",
+                    playMode === "sequence" ? "var(--np-muted)" : "var(--np-fg)",
                 }}
                 className="flex h-9 w-9 items-center justify-center transition hover:scale-105 hover:opacity-100 active:scale-90"
               >
-                {snapshot.play_mode === "repeat_one" ? (
+                {playMode === "repeat_one" ? (
                   <NcmLoopOneIcon className="h-[21px] w-[21px]" />
-                ) : snapshot.play_mode === "shuffle" ? (
+                ) : playMode === "shuffle" ? (
                   <NcmShuffleIcon className="h-[21px] w-[21px]" />
                 ) : (
                   <NcmLoopIcon className="h-[21px] w-[21px]" />
@@ -1387,40 +1507,8 @@ export function NowPlayingView() {
               </button>
             </div>
 
-            {/* 弹性音量条 */}
-            <div className="flex items-center gap-3 pt-0.5">
-              <Volume1
-                className="h-4 w-4 shrink-0"
-                strokeWidth={1.75}
-                style={{
-                  color: volumeAdjusting ? "var(--np-fg)" : "var(--np-muted)",
-                  transform: volumeAdjusting ? "scale(1.22)" : "scale(1)",
-                  transition: volumeAdjusting
-                    ? "transform 220ms cubic-bezier(0.32, 0.41, 0.52, 0.94), color 220ms ease"
-                    : "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease",
-                }}
-              />
-              <ImmersiveSlider
-                value={snapshot.volume}
-                max={100}
-                onChange={(val) => void api.setVolume(Math.round(val))}
-                onAdjustingChange={setVolumeAdjusting}
-                ariaLabel="音量"
-                size="volume"
-                className="flex-1"
-              />
-              <Volume2
-                className="h-4 w-4 shrink-0"
-                strokeWidth={1.75}
-                style={{
-                  color: volumeAdjusting ? "var(--np-fg)" : "var(--np-muted)",
-                  transform: volumeAdjusting ? "scale(1.22)" : "scale(1)",
-                  transition: volumeAdjusting
-                    ? "transform 220ms cubic-bezier(0.32, 0.41, 0.52, 0.94), color 220ms ease"
-                    : "transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1), color 300ms ease",
-                }}
-              />
-            </div>
+            {/* 弹性音量条（独立订阅 volume，避免拖动重渲染整页） */}
+            <ImmersiveVolumeControl />
           </div>
         </div>
 

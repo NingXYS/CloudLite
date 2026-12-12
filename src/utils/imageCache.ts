@@ -1,9 +1,9 @@
 import { coverThumb, normalizeCoverSize } from "./image";
 
-const MAX_SMALL_CACHE_ENTRIES = 320;
-const MAX_LARGE_CACHE_ENTRIES = 64;
+const MAX_SMALL_CACHE_ENTRIES = 160;
+const MAX_LARGE_CACHE_ENTRIES = 20;
 const SMALL_SIZE_THRESHOLD = 128;
-const MAX_PREFETCH_BATCH = 16;
+const MAX_PREFETCH_BATCH = 12;
 
 interface CachedEntry {
   resolvedUrl: string;
@@ -53,6 +53,7 @@ function setCached(cacheKey: string, entry: CachedEntry): void {
     const evicted = bucket.get(oldestKey);
     bucket.delete(oldestKey);
     if (evicted) {
+      evicted.img.src = "";
       const s = cachedSizesBySrc.get(evicted.src);
       if (s) {
         s.delete(evicted.size);
@@ -96,7 +97,13 @@ export function getCachedCoverUrl(src: string, size: number): string | null {
 export function evictCachedCover(src: string, size: number): void {
   if (!src) return;
   const bucketSize = normalizeCoverSize(size);
-  cacheBucket(bucketSize).delete(makeKey(src, bucketSize));
+  const bucket = cacheBucket(bucketSize);
+  const key = makeKey(src, bucketSize);
+  const evicted = bucket.get(key);
+  if (evicted) {
+    evicted.img.src = "";
+    bucket.delete(key);
+  }
   const sizes = cachedSizesBySrc.get(src);
   if (sizes) {
     sizes.delete(bucketSize);

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { Heart, Play, Sparkles } from "lucide-react";
 import { api } from "../api/tauri";
 import { useLibraryStore } from "../stores/useLibraryStore";
@@ -58,16 +58,28 @@ export function DiscoverView() {
     }
   };
 
-  const handlePlayPlaylist = async (id: number) => {
-    try {
-      const detail = await api.getPlaylistTracks(id, false);
-      if (detail.tracks.length > 0) {
-        await api.playPlaylist(detail.tracks, 0);
-      }
-    } catch {
+  const handleOpenPlaylist = useCallback(
+    (id: number) => {
       void selectPlaylist(id);
-    }
-  };
+    },
+    [selectPlaylist]
+  );
+
+  const handlePlayPlaylist = useCallback(
+    (id: number) => {
+      void (async () => {
+        try {
+          const detail = await api.getPlaylistTracks(id, false);
+          if (detail.tracks.length > 0) {
+            await api.playPlaylist(detail.tracks, 0);
+          }
+        } catch {
+          void selectPlaylist(id);
+        }
+      })();
+    },
+    [selectPlaylist]
+  );
 
   const dailySlideBg = isDark
     ? "linear-gradient(to bottom, rgba(44, 24, 28, 0.90) 0%, rgba(32, 19, 24, 0.96) 44%)"
@@ -93,7 +105,7 @@ export function DiscoverView() {
           className="group relative h-48 cursor-pointer"
         >
           <div
-            className={`relative isolate h-full w-full overflow-hidden rounded-[24px] border [transform:translateZ(0)] [backface-visibility:hidden] transition-[transform,box-shadow] duration-200 will-change-transform group-hover:-translate-y-0.5 ${
+            className={`relative isolate h-full w-full overflow-hidden rounded-[24px] border transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 ${
               isDark
                 ? "border-white/14 bg-gradient-to-br from-[#3C2224]/90 via-[#281A22]/85 to-[#1F1824]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_34px_rgba(0,0,0,0.34)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_18px_40px_rgba(0,0,0,0.44)]"
                 : "border-white/90 bg-gradient-to-br from-[#FFE4DD]/95 via-[#FFF2EE]/90 to-[#FFE6EE]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_10px_28px_rgba(224,45,62,0.08)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_14px_34px_rgba(224,45,62,0.13)]"
@@ -104,7 +116,7 @@ export function DiscoverView() {
                 src={dailyCover}
                 size={400}
                 alt="每日推荐"
-                className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-35 [transform:translateZ(0)] [backface-visibility:hidden] transition-[transform,opacity] duration-500 ease-out will-change-transform group-hover:scale-105 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
+                className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-35 transition-[transform,opacity] duration-500 ease-out group-hover:scale-105 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
               />
             )}
 
@@ -121,7 +133,7 @@ export function DiscoverView() {
             {/* 底部弹起内容区 */}
             <div
               style={{ background: dailySlideBg }}
-              className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[74px] flex-col justify-end px-6 pt-3 pb-4 [backface-visibility:hidden] transition-transform duration-300 will-change-transform group-hover:translate-y-0"
+              className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[74px] flex-col justify-end px-6 pt-3 pb-4 transition-transform duration-300 group-hover:translate-y-0"
             >
             <div
               style={{ background: dailySlideFeather }}
@@ -202,7 +214,7 @@ export function DiscoverView() {
           className="group relative h-48 cursor-pointer"
         >
           <div
-            className={`relative isolate h-full w-full overflow-hidden rounded-[24px] border [transform:translateZ(0)] [backface-visibility:hidden] transition-[transform,box-shadow] duration-200 will-change-transform group-hover:-translate-y-0.5 ${
+            className={`relative isolate h-full w-full overflow-hidden rounded-[24px] border transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 ${
               isDark
                 ? "border-white/14 bg-gradient-to-br from-[#3D1D2C]/90 via-[#291926]/85 to-[#1E1929]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_34px_rgba(0,0,0,0.34)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_18px_40px_rgba(0,0,0,0.44)]"
                 : "border-white/90 bg-gradient-to-br from-[#FFE4EC]/95 via-[#FFF3F6]/90 to-[#F7EEFF]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_10px_28px_rgba(244,63,94,0.08)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_14px_34px_rgba(244,63,94,0.13)]"
@@ -213,7 +225,7 @@ export function DiscoverView() {
                 src={likedPlaylist.cover_url}
                 size={400}
                 alt="我喜欢的音乐"
-                className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-30 [transform:translateZ(0)] [backface-visibility:hidden] transition-[transform,opacity] duration-500 ease-out will-change-transform group-hover:scale-105 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
+                className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-30 transition-[transform,opacity] duration-500 ease-out group-hover:scale-105 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
               />
             )}
 
@@ -227,7 +239,7 @@ export function DiscoverView() {
             {/* 底部弹起内容区 */}
             <div
               style={{ background: likedSlideBg }}
-              className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[74px] flex-col justify-end px-6 pt-3 pb-4 [backface-visibility:hidden] transition-transform duration-300 will-change-transform group-hover:translate-y-0"
+              className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[74px] flex-col justify-end px-6 pt-3 pb-4 transition-transform duration-300 group-hover:translate-y-0"
             >
             <div
               style={{ background: likedSlideFeather }}
@@ -326,8 +338,8 @@ export function DiscoverView() {
                 name={pl.name}
                 coverUrl={pl.cover_url}
                 badgeText={`${pl.track_count} 首`}
-                onOpen={() => void selectPlaylist(pl.id)}
-                onPlayAll={() => void handlePlayPlaylist(pl.id)}
+                onOpen={handleOpenPlaylist}
+                onPlayAll={handlePlayPlaylist}
               />
             ))}
           </div>
@@ -357,8 +369,8 @@ export function DiscoverView() {
                 coverUrl={pl.cover_url}
                 badgeText={`${pl.track_count} 首`}
                 subtitle={pl.creator_name || undefined}
-                onOpen={() => void selectPlaylist(pl.id)}
-                onPlayAll={() => void handlePlayPlaylist(pl.id)}
+                onOpen={handleOpenPlaylist}
+                onPlayAll={handlePlayPlaylist}
               />
             ))}
           </div>

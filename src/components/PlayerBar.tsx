@@ -1,3 +1,4 @@
+import { useCallback, useRef, useState } from "react";
 import {
   ChevronUp,
   FolderPlus,
@@ -31,17 +32,20 @@ function formatTime(secs: number): string {
 
 function ProgressSlider() {
   const progress = usePlayerStore((s) => s.progress);
+  const [previewSecs, setPreviewSecs] = useState<number | null>(null);
   const maxSecs = Math.max(progress.duration_secs, 1);
+  const displayedSecs = previewSecs ?? progress.position_secs;
 
   return (
     <div className="flex w-full items-center gap-2.5 text-[11px] text-[var(--cl-muted)]">
       <span className="font-mono-num w-9 text-right">
-        {formatTime(progress.position_secs)}
+        {formatTime(displayedSecs)}
       </span>
       <CapsuleSlider
         value={progress.position_secs}
         max={maxSecs}
-        onChange={(val) => void api.seek(val)}
+        onPreview={setPreviewSecs}
+        onCommit={(val) => void api.seek(val)}
         variant="progress"
         accent="vermilion"
         className="flex-1"
@@ -53,26 +57,55 @@ function ProgressSlider() {
   );
 }
 
+function BarVolumeSlider() {
+  const volume = usePlayerStore((s) => s.snapshot.volume);
+  const lastVolRef = useRef(volume);
+  lastVolRef.current = volume;
+
+  const handleChange = useCallback((val: number) => {
+    const rounded = Math.max(0, Math.min(100, Math.round(val)));
+    if (rounded === lastVolRef.current) return;
+    lastVolRef.current = rounded;
+    void api.setVolume(rounded);
+  }, []);
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <Volume2 className="h-4 w-4 text-[var(--cl-muted)]" />
+      <CapsuleSlider
+        value={volume}
+        max={100}
+        onChange={handleChange}
+        variant="volume"
+        accent="ink"
+        className="w-20"
+      />
+    </div>
+  );
+}
+
 export function PlayerBar() {
-  const snapshot = usePlayerStore((s) => s.snapshot);
+  const track = usePlayerStore((s) => s.snapshot.current_track);
+  const status = usePlayerStore((s) => s.snapshot.status);
+  const aq = usePlayerStore((s) => s.snapshot.actual_quality);
+  const preferredQuality = usePlayerStore((s) => s.snapshot.preferred_quality);
+  const playMode = usePlayerStore((s) => s.snapshot.play_mode);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
+  const detailOpen = usePlayerStore((s) => s.detailOpen);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
   const setDetailOpen = usePlayerStore((s) => s.setDetailOpen);
-  const likedIds = useLibraryStore((s) => s.likedIds);
+  const isLiked = useLibraryStore((s) => (track ? s.likedIds.has(track.id) : false));
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openCollectModal = useLibraryStore((s) => s.openCollectModal);
   const openCommentDrawer = useLibraryStore((s) => s.openCommentDrawer);
   const closeCommentDrawer = useLibraryStore((s) => s.closeCommentDrawer);
-  const commentDrawerTrack = useLibraryStore((s) => s.commentDrawerTrack);
+  const commentDrawerTrackId = useLibraryStore((s) => s.commentDrawerTrack?.id ?? null);
 
-  const track = snapshot.current_track;
-  const isPlaying = snapshot.status === "playing";
-  const aq = snapshot.actual_quality;
-  const isLiked = track ? likedIds.has(track.id) : false;
+  const isPlaying = status === "playing";
 
   const cycleMode = () => {
     const order: PlayMode[] = ["sequence", "repeat_one", "shuffle"];
-    const next = order[(order.indexOf(snapshot.play_mode) + 1) % order.length];
+    const next = order[(order.indexOf(playMode) + 1) % order.length];
     void api.setPlayMode(next);
   };
 
@@ -93,7 +126,9 @@ export function PlayerBar() {
                 src={track.cover_url}
                 size={128}
                 alt={track.name}
-                style={{ animationPlayState: isPlaying ? "running" : "paused" }}
+                style={{
+                  animationPlayState: isPlaying && !detailOpen ? "running" : "paused",
+                }}
                 className="animate-vinyl h-full w-full object-cover"
                 placeholderClassName="h-full w-full"
               />
@@ -140,13 +175,13 @@ export function PlayerBar() {
                   <button
                     type="button"
                     onClick={() =>
-                      commentDrawerTrack?.id === track.id
+                      commentDrawerTrackId === track.id
                         ? closeCommentDrawer()
                         : openCommentDrawer(track)
                     }
                     title="查看评论"
                     className={`rounded-full p-1 transition active:scale-90 ${
-                      commentDrawerTrack?.id === track.id
+                      commentDrawerTrackId === track.id
                         ? "text-[var(--cl-primary)]"
                         : "text-[var(--cl-silver)] hover:text-[var(--cl-primary)]"
                     }`}
@@ -186,9 +221,9 @@ export function PlayerBar() {
               title="切换播放模式"
               className="text-[var(--cl-muted)] transition hover:text-[var(--cl-ink)] active:scale-90"
             >
-              {snapshot.play_mode === "repeat_one" ? (
+              {playMode === "repeat_one" ? (
                 <Repeat1 className="h-4 w-4 text-[var(--cl-primary)]" />
-              ) : snapshot.play_mode === "shuffle" ? (
+              ) : playMode === "shuffle" ? (
                 <Shuffle className="h-4 w-4 text-[var(--cl-primary)]" />
               ) : (
                 <Repeat className="h-4 w-4" />
@@ -230,23 +265,13 @@ export function PlayerBar() {
         {/* 右侧：液态玻璃音质菜单、胶囊音量条与队列 */}
         <div className="flex w-56 shrink-0 items-center justify-end gap-2.5 pr-1 lg:w-72 lg:gap-3">
           <QualityMenu
-            value={snapshot.preferred_quality}
+            value={preferredQuality}
             onChange={(level) => void api.setQuality(level)}
             placement="up"
             glass
           />
 
-          <div className="flex items-center gap-1.5">
-            <Volume2 className="h-4 w-4 text-[var(--cl-muted)]" />
-            <CapsuleSlider
-              value={snapshot.volume}
-              max={100}
-              onChange={(val) => void api.setVolume(Math.round(val))}
-              variant="volume"
-              accent="ink"
-              className="w-20"
-            />
-          </div>
+          <BarVolumeSlider />
 
           <button
             type="button"

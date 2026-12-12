@@ -9,7 +9,7 @@ interface PlayerStore {
   notice: NoticePayload | null;
   queueOpen: boolean;
   detailOpen: boolean;
-  init: () => Promise<void>;
+  init: () => Promise<() => void>;
   setQueueOpen: (open: boolean) => void;
   setDetailOpen: (open: boolean) => void;
   pushNotice: (kind: string, message: string) => void;
@@ -36,6 +36,17 @@ const initialProgress: ProgressPayload = {
   buffering: false,
 };
 
+let playerInitGen = 0;
+let activePlayerUnlistens: Array<() => void> = [];
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function disposePlayerListeners() {
+  for (const unlisten of activePlayerUnlistens) {
+    unlisten();
+  }
+  activePlayerUnlistens = [];
+}
+
 export const usePlayerStore = create<PlayerStore>((set, get) => ({
   snapshot: initialSnapshot,
   progress: initialProgress,
@@ -44,8 +55,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   detailOpen: false,
 
   init: async () => {
+    const myGen = ++playerInitGen;
+    disposePlayerListeners();
+
     try {
       const snap = await api.getPlayerState();
+      if (myGen !== playerInitGen) return () => {};
       set({
         snapshot: {
           ...snap,
@@ -61,27 +76,42 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       // ignore on startup
     }
 
-    events.onPlayerStateChanged((incoming) => {
-      set((s) => ({
-        snapshot: {
-          ...incoming,
-          queue: incoming.queue ?? s.snapshot.queue,
-        },
-        progress: {
-          position_secs: incoming.position_secs,
-          duration_secs: incoming.duration_secs,
-          buffering: incoming.buffering,
-        },
-      }));
-    });
+    if (myGen !== playerInitGen) return () => {};
 
-    events.onPlayerProgress((prog) => {
-      set({ progress: prog });
-    });
+    const unlistens = await Promise.all([
+      events.onPlayerStateChanged((incoming) => {
+        set((s) => ({
+          snapshot: {
+            ...incoming,
+            queue: incoming.queue ?? s.snapshot.queue,
+          },
+          progress: {
+            position_secs: incoming.position_secs,
+            duration_secs: incoming.duration_secs,
+            buffering: incoming.buffering,
+          },
+        }));
+      }),
+      events.onPlayerProgress((prog) => {
+        set({ progress: prog });
+      }),
+      events.onPlayerNotice((notice) => {
+        get().pushNotice(notice.kind, notice.message);
+      }),
+    ]);
 
-    events.onPlayerNotice((notice) => {
-      get().pushNotice(notice.kind, notice.message);
-    });
+    if (myGen !== playerInitGen) {
+      for (const unlisten of unlistens) unlisten();
+      return () => {};
+    }
+
+    activePlayerUnlistens = unlistens;
+    return () => {
+      if (myGen === playerInitGen) {
+        playerInitGen++;
+        disposePlayerListeners();
+      }
+    };
   },
 
   setQueueOpen: (open) => {
@@ -92,11 +122,22 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
   setDetailOpen: (open) => set({ detailOpen: open }),
   pushNotice: (kind, message) => {
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
     const notice = { kind, message };
     set({ notice });
-    setTimeout(() => {
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
       set((s) => (s.notice === notice ? { notice: null } : s));
     }, 3500);
   },
-  clearNotice: () => set({ notice: null }),
+  clearNotice: () => {
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    set({ notice: null });
+  },
 }));

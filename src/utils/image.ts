@@ -28,7 +28,7 @@ export async function initCoverProxy(): Promise<void> {
   try {
     const base = await Promise.race([
       api.getCoverProxyBase(),
-      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1200)),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 400)),
     ]);
     if (typeof base === "string" && base.startsWith("http://127.0.0.1:")) {
       coverProxyBase = base;

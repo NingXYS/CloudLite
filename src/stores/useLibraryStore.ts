@@ -35,12 +35,32 @@ const HISTORY_KEY = "cloudlite_search_history";
 const SEARCH_PAGE_SIZE = 50;
 const GRID_PAGE_SIZE = 30;
 const NAV_STACK_LIMIT = 50;
+const MAX_PLAYLIST_PREVIEWS = 60;
+const MAX_WARMED_PLAYLIST_IDS = 200;
 let playlistRequestSeq = 0;
 let searchRequestSeq = 0;
 let artistRequestSeq = 0;
 let artistAlbumsRequestSeq = 0;
 let albumRequestSeq = 0;
 const warmedPlaylistCoverIds = new Set<number>();
+
+function setCappedPreview(
+  prev: Record<number, Track[]>,
+  entries: Array<[number, Track[]]>
+): Record<number, Track[]> {
+  const next: Record<number, Track[]> = { ...prev };
+  for (const [id, tracks] of entries) {
+    next[id] = tracks;
+  }
+  const keys = Object.keys(next);
+  if (keys.length > MAX_PLAYLIST_PREVIEWS) {
+    const excess = keys.length - MAX_PLAYLIST_PREVIEWS;
+    for (let i = 0; i < excess; i++) {
+      delete next[Number(keys[i])];
+    }
+  }
+  return next;
+}
 
 function sameNavEntry(a: NavEntry, b: NavEntry): boolean {
   return a.view === b.view && a.id === b.id;
@@ -114,6 +134,7 @@ interface LibraryStore {
   currentArtistDetail: ArtistDetail | null;
   artistAlbums: AlbumSummary[];
   artistAlbumsHasMore: boolean;
+  artistAlbumsLoaded: boolean;
   loadingArtist: boolean;
   loadingArtistAlbums: boolean;
 
@@ -226,6 +247,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   currentArtistDetail: null,
   artistAlbums: [],
   artistAlbumsHasMore: false,
+  artistAlbumsLoaded: false,
   loadingArtist: false,
   loadingArtistAlbums: false,
 
@@ -285,10 +307,9 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       set((s) => ({
         currentDetail: detail,
         loadingTracks: false,
-        playlistPreviews: {
-          ...s.playlistPreviews,
-          [id]: detail.tracks.slice(0, 10),
-        },
+        playlistPreviews: setCappedPreview(s.playlistPreviews, [
+          [id, detail.tracks.slice(0, 10)],
+        ]),
       }));
     } catch (e) {
       if (seq !== playlistRequestSeq) return;
@@ -320,6 +341,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   openArtist: async (artistId: number, pushHistory = true) => {
     if (!artistId || artistId <= 0) return;
     const seq = ++artistRequestSeq;
+    artistAlbumsRequestSeq++;
     set((s) => {
       const nextNav = pushHistory ? pushNavState(s.navStack, s.navIndex, { view: "artist", id: artistId }) : null;
       const sameArtist = s.currentArtistDetail?.artist.id === artistId;
@@ -327,10 +349,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         activeView: "artist",
         selectedArtistId: artistId,
         loadingArtist: true,
+        loadingArtistAlbums: false,
         error: null,
         currentArtistDetail: sameArtist ? s.currentArtistDetail : null,
         artistAlbums: sameArtist ? s.artistAlbums : [],
         artistAlbumsHasMore: sameArtist ? s.artistAlbumsHasMore : false,
+        artistAlbumsLoaded: sameArtist ? s.artistAlbumsLoaded : false,
         ...(nextNav ?? {}),
       };
     });
@@ -361,11 +385,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       set({
         artistAlbums: append ? [...artistAlbums, ...page.albums] : page.albums,
         artistAlbumsHasMore: page.has_more,
+        artistAlbumsLoaded: true,
         loadingArtistAlbums: false,
       });
     } catch (e) {
       if (seq !== artistAlbumsRequestSeq) return;
-      set({ loadingArtistAlbums: false });
+      set({ loadingArtistAlbums: false, artistAlbumsLoaded: true });
       usePlayerStore.getState().pushNotice("artist_albums_err", `加载专辑失败：${formatError(e)}`);
     }
   },
@@ -410,7 +435,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     try {
       const tracks = await api.getPlaylistPreview(playlistId, 10);
       set((s) => ({
-        playlistPreviews: { ...s.playlistPreviews, [playlistId]: tracks },
+        playlistPreviews: setCappedPreview(s.playlistPreviews, [[playlistId, tracks]]),
       }));
     } catch {
       // ignore non-fatal preview fetch failure
@@ -424,24 +449,50 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   prefetchPlaylistPreviews: async (playlistIds: number[]) => {
-    const unique = Array.from(new Set(playlistIds)).filter((id) => {
-      const { playlistPreviews, loadingPreviewIds } = get();
-      return playlistPreviews[id] === undefined && !loadingPreviewIds[id];
-    });
+    const { playlistPreviews, loadingPreviewIds } = get();
+    const unique = Array.from(new Set(playlistIds)).filter(
+      (id) => playlistPreviews[id] === undefined && !loadingPreviewIds[id]
+    );
     if (unique.length === 0) return;
 
+    set((s) => {
+      const nextLoading = { ...s.loadingPreviewIds };
+      for (const id of unique) nextLoading[id] = true;
+      return { loadingPreviewIds: nextLoading };
+    });
+
+    const fetched: Array<[number, Track[]]> = [];
     let cursor = 0;
     const worker = async () => {
       while (cursor < unique.length) {
-        const idx = cursor++;
-        await get().fetchPlaylistPreview(unique[idx]);
+        const id = unique[cursor++];
+        try {
+          const tracks = await api.getPlaylistPreview(id, 10);
+          fetched.push([id, tracks]);
+        } catch {
+          // ignore non-fatal preview fetch failure
+        }
       }
     };
     await Promise.all([worker(), worker()]);
+
+    set((s) => {
+      const nextLoading = { ...s.loadingPreviewIds };
+      for (const id of unique) delete nextLoading[id];
+      return {
+        loadingPreviewIds: nextLoading,
+        playlistPreviews:
+          fetched.length > 0 ? setCappedPreview(s.playlistPreviews, fetched) : s.playlistPreviews,
+      };
+    });
   },
 
   warmPlaylistCovers: (playlistId: number) => {
     if (warmedPlaylistCoverIds.has(playlistId)) return;
+    if (warmedPlaylistCoverIds.size >= MAX_WARMED_PLAYLIST_IDS) {
+      const first = warmedPlaylistCoverIds.values().next().value;
+      if (first !== undefined) warmedPlaylistCoverIds.delete(first);
+    }
     warmedPlaylistCoverIds.add(playlistId);
     const existing = get().playlistPreviews[playlistId];
     if (existing && existing.length > 0) {
@@ -600,7 +651,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
   },
 
   setSearchTab: async (tab: SearchTab) => {
-    set({ searchTab: tab, error: null });
+    set({ searchTab: tab, loadingMoreSearch: false, error: null });
     const s = get();
     if (!s.searchKeyword) return;
     const loaded =
@@ -620,9 +671,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     const trimmed = keyword.trim();
     const activeTab = tab ?? get().searchTab;
     if (!trimmed) {
+      searchRequestSeq++;
       set({
         searchKeyword: "",
         searchTab: activeTab,
+        loadingSearch: false,
+        loadingMoreSearch: false,
         searchResults: [],
         searchTotal: 0,
         searchHasMore: false,
@@ -657,6 +711,7 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
         searchKeyword: trimmed,
         searchTab: activeTab,
         searchHistory: nextHistory,
+        loadingMoreSearch: false,
         error: null,
         ...nextNav,
         ...(keywordChanged
@@ -700,9 +755,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
     await fetchSearchTab(s.searchKeyword, s.searchTab, true, set, get);
   },
 
-  clearSearch: () =>
+  clearSearch: () => {
+    searchRequestSeq++;
     set({
       searchKeyword: "",
+      loadingSearch: false,
+      loadingMoreSearch: false,
       searchResults: [],
       searchTotal: 0,
       searchHasMore: false,
@@ -719,7 +777,8 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       searchPlaylistsTotal: 0,
       searchPlaylistsHasMore: false,
       searchPlaylistsLoaded: false,
-    }),
+    });
+  },
 
   removeSearchHistory: (kw: string) => {
     const next = get().searchHistory.filter((item) => item !== kw);
@@ -771,7 +830,12 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
           nextLiked ? "已添加到「我喜欢的音乐」" : "已从「我喜欢的音乐」移除"
         );
     } catch (e) {
-      set({ likedIds: prev });
+      set((s) => {
+        const rollback = new Set(s.likedIds);
+        if (isLiked) rollback.add(songId);
+        else rollback.delete(songId);
+        return { likedIds: rollback };
+      });
       usePlayerStore
         .getState()
         .pushNotice("like_error", `收藏操作失败：${formatError(e)}`);
@@ -963,6 +1027,11 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       currentArtistDetail: null,
       artistAlbums: [],
       artistAlbumsHasMore: false,
+      artistAlbumsLoaded: false,
+      loadingArtist: false,
+      loadingArtistAlbums: false,
+      loadingSearch: false,
+      loadingMoreSearch: false,
       selectedAlbumId: null,
       currentAlbumDetail: null,
       playlistPreviews: {},

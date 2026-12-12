@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { FolderPlus, Heart, ListMusic, Loader2, Plus, X } from "lucide-react";
 import { useLibraryStore } from "../stores/useLibraryStore";
 import { formatError } from "../utils/error";
@@ -16,6 +16,18 @@ export function CollectToPlaylistModal() {
   const [isPrivate, setIsPrivate] = useState(false);
   const [busyId, setBusyId] = useState<number | "create" | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!tracks || tracks.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeCollectModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tracks, closeCollectModal]);
 
   if (!tracks || tracks.length === 0) return null;
 
@@ -61,6 +73,7 @@ export function CollectToPlaylistModal() {
 
   return (
     <div
+      data-modal-open="true"
       onClick={closeCollectModal}
       className="fixed inset-0 z-55 flex items-center justify-center bg-black/35 px-4 backdrop-blur-sm"
     >

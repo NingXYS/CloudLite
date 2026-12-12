@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -31,7 +32,7 @@ interface CoverImageProps {
 
 const RETRY_DELAYS_MS = [350, 900, 2000];
 
-export function CoverImage({
+export const CoverImage = memo(function CoverImage({
   src,
   size,
   alt,
@@ -202,4 +203,4 @@ export function CoverImage({
       className={`${className} ${transitionClass} ${visibilityClass}`.trim()}
     />
   );
-}
+});

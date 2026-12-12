@@ -31,6 +31,7 @@ const ROW_HEIGHT = 56;
 const OVERSCAN = 8;
 
 function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0:00";
   const totalSecs = Math.floor(ms / 1000);
   const m = Math.floor(totalSecs / 60);
   const s = totalSecs % 60;
@@ -348,6 +349,15 @@ export function TrackList() {
       });
     }
   }, [tracks, manageMode]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
 
   const handleScroll = useCallback(() => {
     if (rafRef.current !== null) return;

@@ -1,41 +1,110 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { api, events } from "./api/tauri";
-import { AlbumDetailView } from "./components/AlbumDetailView";
 import { AmbientShellBackdrop } from "./components/AmbientShellBackdrop";
-import { ArtistDetailView } from "./components/ArtistDetailView";
-import { AuthModal } from "./components/AuthModal";
-import { CollectToPlaylistModal } from "./components/CollectToPlaylistModal";
-import { CommentDrawer } from "./components/CommentDrawer";
-import { DailyRecommendView } from "./components/DailyRecommendView";
 import { DiscoverView } from "./components/DiscoverView";
-import { NowPlayingView } from "./components/NowPlayingView";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PlayerBar } from "./components/PlayerBar";
-import { QueueDrawer } from "./components/QueueDrawer";
-import { RecentPlaysView } from "./components/RecentPlaysView";
-import { SearchView } from "./components/SearchView";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
-import { TrackList } from "./components/TrackList";
 import { useAuthStore } from "./stores/useAuthStore";
 import { useLibraryStore } from "./stores/useLibraryStore";
 import { useNetworkStore } from "./stores/useNetworkStore";
 import { usePlayerStore } from "./stores/usePlayerStore";
 import "./stores/useThemeStore";
 
+const AuthModal = lazy(() =>
+  import("./components/AuthModal").then((m) => ({ default: m.AuthModal }))
+);
+const TrackList = lazy(() =>
+  import("./components/TrackList").then((m) => ({ default: m.TrackList }))
+);
+const DailyRecommendView = lazy(() =>
+  import("./components/DailyRecommendView").then((m) => ({
+    default: m.DailyRecommendView,
+  }))
+);
+const RecentPlaysView = lazy(() =>
+  import("./components/RecentPlaysView").then((m) => ({
+    default: m.RecentPlaysView,
+  }))
+);
+const SearchView = lazy(() =>
+  import("./components/SearchView").then((m) => ({ default: m.SearchView }))
+);
+const ArtistDetailView = lazy(() =>
+  import("./components/ArtistDetailView").then((m) => ({
+    default: m.ArtistDetailView,
+  }))
+);
+const AlbumDetailView = lazy(() =>
+  import("./components/AlbumDetailView").then((m) => ({
+    default: m.AlbumDetailView,
+  }))
+);
+const QueueDrawer = lazy(() =>
+  import("./components/QueueDrawer").then((m) => ({ default: m.QueueDrawer }))
+);
+const CommentDrawer = lazy(() =>
+  import("./components/CommentDrawer").then((m) => ({
+    default: m.CommentDrawer,
+  }))
+);
+const NowPlayingView = lazy(() =>
+  import("./components/NowPlayingView").then((m) => ({
+    default: m.NowPlayingView,
+  }))
+);
+const CollectToPlaylistModal = lazy(() =>
+  import("./components/CollectToPlaylistModal").then((m) => ({
+    default: m.CollectToPlaylistModal,
+  }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center text-xs text-[var(--cl-silver)]">
+      加载中...
+    </div>
+  );
+}
+
 export function App() {
-  const { initialized, authenticated, init: initAuth } = useAuthStore();
+  const initialized = useAuthStore((s) => s.initialized);
+  const authenticated = useAuthStore((s) => s.authenticated);
+  const initAuth = useAuthStore((s) => s.init);
+
   const activeView = useLibraryStore((s) => s.activeView);
   const loadPlaylists = useLibraryStore((s) => s.loadPlaylists);
   const loadDailyRecommend = useLibraryStore((s) => s.loadDailyRecommend);
   const loadLikedIds = useLibraryStore((s) => s.loadLikedIds);
   const resetLibrary = useLibraryStore((s) => s.reset);
-  const { init: initPlayer, notice } = usePlayerStore();
+  const hasCommentDrawer = useLibraryStore((s) => s.commentDrawerTrack !== null);
+  const hasCollectModal = useLibraryStore(
+    (s) => Boolean(s.collectModalTracks && s.collectModalTracks.length > 0)
+  );
+
+  const initPlayer = usePlayerStore((s) => s.init);
+  const notice = usePlayerStore((s) => s.notice);
+  const queueOpen = usePlayerStore((s) => s.queueOpen);
+  const hasCurrentTrack = usePlayerStore((s) => s.snapshot.current_track !== null);
+  const detailOpen = usePlayerStore((s) => s.detailOpen);
+
   const statusBanner = useNetworkStore((s) => s.statusBanner);
   const initNetworkListeners = useNetworkStore((s) => s.initNetworkListeners);
 
+  // 全局窗口可见性同步：隐藏/最小化至托盘时通过 CSS 变量暂停全部动画，降低后台 CPU/GPU 占用
   useEffect(() => {
-    void initAuth();
-    void initPlayer();
+    const syncVisibility = () => {
+      document.documentElement.dataset.hidden = document.hidden ? "true" : "false";
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
+
+  useEffect(() => {
+    const disposeAuthPromise = initAuth();
+    const disposePlayerPromise = initPlayer();
     const unlistenNet = initNetworkListeners();
     const unlistenLikePromise = events.onLibraryLikeChanged(({ song_id, liked }) => {
       useLibraryStore.getState().applyExternalLikeChange(song_id, liked);
@@ -44,6 +113,8 @@ export function App() {
       useLibraryStore.getState().applyRecentPlaysUpdate(items);
     });
     return () => {
+      void disposeAuthPromise.then((dispose) => dispose());
+      void disposePlayerPromise.then((dispose) => dispose());
       unlistenNet();
       void unlistenLikePromise.then((unlisten) => unlisten());
       void unlistenRecentPromise.then((unlisten) => unlisten());
@@ -71,8 +142,23 @@ export function App() {
 
       if (inInput) return;
 
+      if (document.querySelector('[data-modal-open="true"]')) {
+        return;
+      }
+
       if (e.key === "Tab") {
         e.preventDefault();
+        return;
+      }
+
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        void useLibraryStore.getState().goBack();
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        void useLibraryStore.getState().goForward();
         return;
       }
 
@@ -85,11 +171,15 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key === "ArrowLeft") {
         e.preventDefault();
         void api.prev();
-      } else if (!e.ctrlKey && !e.metaKey && e.key === "ArrowRight") {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "ArrowRight") {
         e.preventDefault();
-        const pos = usePlayerStore.getState().progress.position_secs;
-        void api.seek(pos + 5);
-      } else if (!e.ctrlKey && !e.metaKey && e.key === "ArrowLeft") {
+        const { position_secs, duration_secs } = usePlayerStore.getState().progress;
+        const targetPos =
+          duration_secs > 0
+            ? Math.min(duration_secs, position_secs + 5)
+            : position_secs + 5;
+        void api.seek(targetPos);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "ArrowLeft") {
         e.preventDefault();
         const pos = usePlayerStore.getState().progress.position_secs;
         void api.seek(Math.max(0, pos - 5));
@@ -130,7 +220,9 @@ export function App() {
       <div className="relative h-full">
         <AmbientShellBackdrop />
         <div className="relative z-10 h-full">
-          <AuthModal />
+          <Suspense fallback={<ViewFallback />}>
+            <AuthModal />
+          </Suspense>
         </div>
       </div>
     );
@@ -146,31 +238,53 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <TopBar />
           <div className="glass-island relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px]">
-            {activeView === "discover" ? (
-              <DiscoverView />
-            ) : activeView === "daily" ? (
-              <DailyRecommendView />
-            ) : activeView === "recent" ? (
-              <RecentPlaysView />
-            ) : activeView === "search" ? (
-              <SearchView />
-            ) : activeView === "artist" ? (
-              <ArtistDetailView />
-            ) : activeView === "album" ? (
-              <AlbumDetailView />
-            ) : (
-              <TrackList />
-            )}
+            <ErrorBoundary>
+              <Suspense fallback={<ViewFallback />}>
+                {activeView === "discover" ? (
+                  <DiscoverView />
+                ) : activeView === "daily" ? (
+                  <DailyRecommendView />
+                ) : activeView === "recent" ? (
+                  <RecentPlaysView />
+                ) : activeView === "search" ? (
+                  <SearchView />
+                ) : activeView === "artist" ? (
+                  <ArtistDetailView />
+                ) : activeView === "album" ? (
+                  <AlbumDetailView />
+                ) : (
+                  <TrackList />
+                )}
+              </Suspense>
+            </ErrorBoundary>
           </div>
           <PlayerBar />
         </div>
 
-        <QueueDrawer />
-        <CommentDrawer />
+        {queueOpen && (
+          <Suspense fallback={null}>
+            <QueueDrawer />
+          </Suspense>
+        )}
+        {hasCommentDrawer && (
+          <Suspense fallback={null}>
+            <CommentDrawer />
+          </Suspense>
+        )}
       </div>
 
-      <NowPlayingView />
-      <CollectToPlaylistModal />
+      {(hasCurrentTrack || detailOpen) && (
+        <ErrorBoundary>
+          <Suspense fallback={null}>
+            <NowPlayingView />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {hasCollectModal && (
+        <Suspense fallback={null}>
+          <CollectToPlaylistModal />
+        </Suspense>
+      )}
 
       {statusBanner && (
         <div

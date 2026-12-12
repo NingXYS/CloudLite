@@ -16,8 +16,8 @@ interface PlaylistHoverCardProps {
   coverUrl: string;
   badgeText?: string;
   subtitle?: string;
-  onOpen: () => void;
-  onPlayAll: () => void;
+  onOpen: (id: number) => void;
+  onPlayAll: (id: number) => void;
 }
 
 export const PlaylistHoverCard = memo(function PlaylistHoverCard({
@@ -60,13 +60,13 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
 
   return (
     <div
-      onClick={onOpen}
+      onClick={() => onOpen(playlistId)}
       onMouseEnter={handleMouseEnter}
       className="group relative aspect-square w-full cursor-pointer"
     >
       <div
         style={{ backgroundColor: mood.solid }}
-        className="relative isolate h-full w-full overflow-hidden rounded-[20px] text-left ring-1 ring-white/50 shadow-[0_6px_20px_rgba(15,23,42,0.08)] [transform:translateZ(0)] [backface-visibility:hidden] transition-[transform,box-shadow] duration-200 will-change-transform group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(15,23,42,0.16)] dark:ring-white/12 dark:shadow-[0_8px_24px_rgba(0,0,0,0.36)]"
+        className="relative isolate h-full w-full overflow-hidden rounded-[20px] text-left ring-1 ring-white/50 shadow-[0_6px_20px_rgba(15,23,42,0.08)] transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(15,23,42,0.16)] dark:ring-white/12 dark:shadow-[0_8px_24px_rgba(0,0,0,0.36)]"
       >
         <CoverImage
           src={coverUrl}
@@ -74,7 +74,7 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
           alt={name}
           loading="eager"
           decoding="auto"
-          className="h-full w-full object-cover [transform:translateZ(0)] [backface-visibility:hidden]"
+          className="h-full w-full object-cover"
           placeholderClassName="h-full w-full"
           fallbackIcon={<ListMusic className="h-10 w-10 text-zinc-400" />}
         />
@@ -85,17 +85,17 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
           </span>
         )}
 
-        {/* 底部弹起主色渐变面板（纯 GPU translateY 上滑 76px，避免触发布局重排与 WebKitGTK 壁纸闪烁） */}
+        {/* 底部弹起主色渐变面板（纯 GPU translateY 上滑 76px，避免触发布局重排与常驻合成层内存开销） */}
         <div
           style={{ backgroundColor: mood.solid }}
-          className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[76px] flex-col justify-end px-3 pt-2 pb-2.5 text-white [backface-visibility:hidden] transition-transform duration-300 will-change-transform group-hover:translate-y-0"
+          className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[76px] flex-col justify-end px-3 pt-2 pb-2.5 text-white transition-transform duration-300 group-hover:translate-y-0"
         >
           {/* 顶部无缝渐变羽化衔接层：仅在悬停上滑时渐显，常态保持壁纸边缘清晰 */}
           <div
             style={{
               background: `linear-gradient(to top, ${mood.solid} 0%, ${mood.gradientSoft} 50%, ${mood.gradientTop} 100%)`,
             }}
-            className="pointer-events-none absolute inset-x-0 -top-10 h-10 opacity-0 transition-opacity duration-300 will-change-[opacity] group-hover:opacity-100"
+            className="pointer-events-none absolute inset-x-0 -top-10 h-10 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
           />
 
           <div className="min-w-0">
@@ -145,7 +145,7 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
           tabIndex={-1}
           onClick={(e) => {
             e.stopPropagation();
-            onPlayAll();
+            onPlayAll(playlistId);
           }}
           title="播放歌单"
           className="pointer-events-none absolute right-2.5 bottom-2 z-30 flex h-7 w-7 items-center justify-center rounded-full text-white opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-white/20 group-hover:pointer-events-auto group-hover:opacity-100 group-hover:delay-75 group-hover:duration-200"

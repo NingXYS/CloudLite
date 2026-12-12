@@ -10,6 +10,7 @@ import { TrackContextMenu, type TrackContextMenuState } from "./TrackContextMenu
 import { TrackMetaLinks } from "./TrackMetaLinks";
 
 function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0:00";
   const totalSecs = Math.floor(ms / 1000);
   const m = Math.floor(totalSecs / 60);
   const s = totalSecs % 60;
@@ -27,6 +28,7 @@ export function ArtistDetailView() {
   const loadingArtist = useLibraryStore((s) => s.loadingArtist);
   const artistAlbums = useLibraryStore((s) => s.artistAlbums);
   const artistAlbumsHasMore = useLibraryStore((s) => s.artistAlbumsHasMore);
+  const artistAlbumsLoaded = useLibraryStore((s) => s.artistAlbumsLoaded);
   const loadingArtistAlbums = useLibraryStore((s) => s.loadingArtistAlbums);
   const error = useLibraryStore((s) => s.error);
   const openArtist = useLibraryStore((s) => s.openArtist);
@@ -49,10 +51,15 @@ export function ArtistDetailView() {
   }, [selectedArtistId]);
 
   useEffect(() => {
-    if (subTab === "albums" && selectedArtistId && artistAlbums.length === 0 && !loadingArtistAlbums) {
+    if (
+      subTab === "albums" &&
+      selectedArtistId &&
+      !artistAlbumsLoaded &&
+      !loadingArtistAlbums
+    ) {
       void loadArtistAlbums(selectedArtistId, false);
     }
-  }, [subTab, selectedArtistId, artistAlbums.length, loadingArtistAlbums, loadArtistAlbums]);
+  }, [subTab, selectedArtistId, artistAlbumsLoaded, loadingArtistAlbums, loadArtistAlbums]);
 
   const artist = detail?.artist;
   const hotTracks: Track[] = detail?.hot_tracks ?? [];

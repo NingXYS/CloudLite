@@ -157,6 +157,8 @@ export function ImmersiveLyricView({
   const browsingRef = useRef(false);
   const activeIndexRef = useRef(-1);
   const prevActiveIndexRef = useRef(-1);
+  const wordStyleCacheRef = useRef<Map<HTMLSpanElement, string>>(new Map());
+  const ensureLoopRef = useRef<() => void>(() => {});
 
   const items = useMemo(() => buildLyricItems(lyric), [lyric]);
   const itemsRef = useRef<LyricItem[]>(items);
@@ -165,16 +167,19 @@ export function ImmersiveLyricView({
   const enableWordMotionRef = useRef(enableWordMotion);
   enableWordMotionRef.current = enableWordMotion;
 
-  // 同步播放状态到插值时钟
+  // 同步播放状态到插值时钟，并按需唤醒动画循环
   useEffect(() => {
     const now = performance.now();
     const curPos = usePlayerStore.getState().progress.position_secs;
     clockRef.current.anchorPos = curPos;
     clockRef.current.anchorNow = now;
     clockRef.current.playing = isPlaying;
-  }, [isPlaying]);
+    if (active) {
+      ensureLoopRef.current();
+    }
+  }, [active, isPlaying, enableWordMotion]);
 
-  // 订阅后端进度事件，平滑锚定插值时钟（无 React 频繁重渲染）
+  // 订阅后端进度事件，平滑锚定插值时钟（无 React 频繁重渲染，且在 rAF 休眠时驱动逐行切换）
   useEffect(() => {
     return usePlayerStore.subscribe((state, prev) => {
       if (state.progress.position_secs !== prev.progress.position_secs) {
@@ -193,6 +198,28 @@ export function ImmersiveLyricView({
           c.anchorPos = estimated * 0.45 + incoming * 0.55;
           c.anchorNow = now;
         }
+
+        const currentItems = itemsRef.current;
+        if (currentItems.length > 0) {
+          const nextIdx = findActiveItemIndex(currentItems, c.anchorPos);
+          if (nextIdx !== activeIndexRef.current) {
+            activeIndexRef.current = nextIdx;
+            setActiveIndex(nextIdx);
+            ensureLoopRef.current();
+          } else {
+            const activeItem = nextIdx >= 0 ? currentItems[nextIdx] : undefined;
+            if (
+              activeItem &&
+              (activeItem.kind === "interlude" ||
+                (activeItem.kind === "line" &&
+                  enableWordMotionRef.current &&
+                  activeItem.line.words &&
+                  activeItem.line.words.length > 0))
+            ) {
+              ensureLoopRef.current();
+            }
+          }
+        }
       }
     });
   }, []);
@@ -207,6 +234,7 @@ export function ImmersiveLyricView({
     prevActiveIndexRef.current = -1;
     rowRefs.current = [];
     wordRefs.current.clear();
+    wordStyleCacheRef.current.clear();
     interludeDotRefs.current.clear();
     waveOffsetsRef.current.clear();
     springRef.current.active = false;
@@ -217,6 +245,7 @@ export function ImmersiveLyricView({
         if (cancelled) return;
         setLyric(data);
         setLoading(false);
+        ensureLoopRef.current();
         onMetaChange?.({
           hasTranslation: data.has_translation,
           hasRomaji: data.has_romaji,
@@ -316,19 +345,36 @@ export function ImmersiveLyricView({
     }
 
     prevActiveIndexRef.current = activeIndex;
+    ensureLoopRef.current();
   }, [active, activeIndex, browsing, items.length]);
 
-  // 主 60fps 渲染循环：驱动行同步、弹簧滚动、错落波浪、逐字扫光微抬、间奏呼吸点
+  // 按需驱动的 60fps 渲染循环：仅在弹簧滚动、波浪衰减、逐字扫光或间奏呼吸点活跃时运行，静止/暂停/后台时自动停表零 CPU
   useEffect(() => {
     if (!active) return;
 
     let rafId = 0;
     let lastNow = performance.now();
 
+    const needsContinuousLoop = (activeItem: LyricItem | undefined): boolean => {
+      if (springRef.current.active || waveOffsetsRef.current.size > 0) {
+        return true;
+      }
+      if (!clockRef.current.playing || !activeItem) {
+        return false;
+      }
+      if (activeItem.kind === "interlude") {
+        return true;
+      }
+      return Boolean(
+        enableWordMotionRef.current &&
+          activeItem.line.words &&
+          activeItem.line.words.length > 0
+      );
+    };
+
     const tick = (now: number) => {
-      rafId = window.requestAnimationFrame(tick);
+      rafId = 0;
       if (document.hidden) {
-        lastNow = now;
         return;
       }
 
@@ -394,7 +440,7 @@ export function ImmersiveLyricView({
         }
       }
 
-      // 3. 当前行逐字扫光 + 微微上浮 + 光晕（仅更新当前活跃行 DOM）
+      // 3. 当前行逐字扫光 + 微微上浮（仅对发生变化的字写入样式，跳过已唱完/未开始字）
       const activeItem = nextIdx >= 0 ? currentItems[nextIdx] : undefined;
       if (
         activeItem &&
@@ -405,6 +451,7 @@ export function ImmersiveLyricView({
       ) {
         const spans = wordRefs.current.get(nextIdx);
         const words = activeItem.line.words;
+        const cache = wordStyleCacheRef.current;
         if (spans) {
           for (let wIdx = 0; wIdx < words.length; wIdx++) {
             const span = spans[wIdx];
@@ -414,16 +461,19 @@ export function ImmersiveLyricView({
             const rawP = (currentPos - w.start_secs) / dur;
             const p = Math.max(0, Math.min(1, rawP));
 
-            // 扫光梯度进度：-16%（全暗）→ 116%（全亮）
             const sweepPct = p <= 0 ? -16 : p >= 1 ? 116 : -8 + p * 120;
-            // 正在唱的字轻轻上浮（最高 -2.4px）并带柔光
             const lift =
-              p <= 0 ? 0 : p >= 1 ? -0.8 : -2.4 * Math.sin(Math.min(1, p * 1.15) * Math.PI * 0.5) - 0.5 * p;
-            const glowAlpha = p > 0.02 && p < 1 ? 0.55 : p >= 1 ? 0.28 : 0;
+              p <= 0
+                ? 0
+                : p >= 1
+                  ? -0.8
+                  : -2.4 * Math.sin(Math.min(1, p * 1.15) * Math.PI * 0.5) - 0.5 * p;
 
+            const sig = `${sweepPct.toFixed(1)}|${lift.toFixed(2)}`;
+            if (cache.get(span) === sig) continue;
+            cache.set(span, sig);
             span.style.setProperty("--w-p", `${sweepPct.toFixed(1)}%`);
             span.style.setProperty("--w-lift", `${lift.toFixed(2)}px`);
-            span.style.setProperty("--w-glow", glowAlpha.toFixed(2));
           }
         }
       }
@@ -450,10 +500,38 @@ export function ImmersiveLyricView({
           }
         }
       }
+
+      if (needsContinuousLoop(activeItem)) {
+        rafId = window.requestAnimationFrame(tick);
+      }
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    const ensureLoop = () => {
+      if (rafId !== 0 || document.hidden) return;
+      lastNow = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    };
+    ensureLoopRef.current = ensureLoop;
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        ensureLoop();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    ensureLoop();
+
+    return () => {
+      ensureLoopRef.current = () => {};
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
   }, [active]);
 
   const handleSeek = (secs: number) => {
@@ -465,6 +543,7 @@ export function ImmersiveLyricView({
     }
     clockRef.current.anchorPos = secs;
     clockRef.current.anchorNow = performance.now();
+    ensureLoopRef.current();
     void api.seek(secs);
   };
 
@@ -557,7 +636,7 @@ export function ImmersiveLyricView({
               enableWordMotion && Boolean(item.line.words && item.line.words.length > 0);
 
             const blurPx =
-              browsing || !enableBlur || isCurrent
+              browsing || !enableBlur || isCurrent || dist > 5
                 ? 0
                 : Math.min(4.8, dist * 1.15);
             const rowOpacity = browsing
@@ -583,7 +662,7 @@ export function ImmersiveLyricView({
                 }}
                 type="button"
                 onClick={() => handleSeek(item.startSecs)}
-                className="np-lyric-row group block w-full origin-left rounded-2xl px-4 py-3 text-left will-change-transform"
+                className="np-lyric-row group block w-full origin-left rounded-2xl px-4 py-3 text-left"
                 style={{
                   transform: `translate3d(0, var(--lyric-wave-y, 0px), 0) scale(${rowScale})`,
                   opacity: rowOpacity,

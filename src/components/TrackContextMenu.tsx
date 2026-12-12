@@ -27,34 +27,40 @@ interface TrackContextMenuProps {
 }
 
 export function TrackContextMenu({ menu, onClose }: TrackContextMenuProps) {
-  const likedIds = useLibraryStore((s) => s.likedIds);
+  const isLiked = useLibraryStore((s) => (menu ? s.likedIds.has(menu.track.id) : false));
   const toggleLike = useLibraryStore((s) => s.toggleLike);
   const openCollectModal = useLibraryStore((s) => s.openCollectModal);
   const openCommentDrawer = useLibraryStore((s) => s.openCommentDrawer);
   const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!menu) return;
     const handlePointer = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
+        onCloseRef.current();
       }
     };
-    const handleScroll = () => onClose();
+    const handleScroll = () => onCloseRef.current();
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
 
     window.addEventListener("mousedown", handlePointer);
     window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("keydown", handleKey);
     return () => {
       window.removeEventListener("mousedown", handlePointer);
       window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("keydown", handleKey);
     };
-  }, [menu, onClose]);
+  }, [menu]);
 
   if (!menu) return null;
 
-  const isLiked = likedIds.has(menu.track.id);
-  const left = Math.min(menu.x, window.innerWidth - 210);
-  const top = Math.min(menu.y, window.innerHeight - 280);
+  const left = Math.max(8, Math.min(menu.x, window.innerWidth - 210));
+  const top = Math.max(8, Math.min(menu.y, window.innerHeight - 280));
 
   return (
     <div

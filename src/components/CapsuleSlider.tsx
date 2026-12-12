@@ -3,7 +3,9 @@ import { useCallback, useRef, useState, type PointerEvent } from "react";
 interface CapsuleSliderProps {
   value: number;
   max: number;
-  onChange: (nextValue: number) => void;
+  onChange?: (nextValue: number) => void;
+  onPreview?: (previewValue: number | null) => void;
+  onCommit?: (nextValue: number) => void;
   variant?: "progress" | "volume";
   accent?: "blue" | "ink" | "vermilion";
   className?: string;
@@ -13,15 +15,19 @@ export function CapsuleSlider({
   value,
   max,
   onChange,
+  onPreview,
+  onCommit,
   variant = "progress",
   accent = "vermilion",
   className = "",
 }: CapsuleSliderProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [dragValue, setDragValue] = useState<number | null>(null);
 
-  const safeMax = Math.max(max, 0.001);
-  const ratio = Math.max(0, Math.min(1, value / safeMax));
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
+  const displayed = dragging && dragValue !== null ? dragValue : value;
+  const ratio = Math.max(0, Math.min(1, displayed / safeMax));
   const percent = `${(ratio * 100).toFixed(2)}%`;
 
   const computeValue = useCallback(
@@ -37,20 +43,44 @@ export function CapsuleSlider({
   );
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    const next = computeValue(e.clientX);
     setDragging(true);
-    onChange(computeValue(e.clientX));
+    setDragValue(next);
+    onPreview?.(next);
+    if (!onCommit) {
+      onChange?.(next);
+    }
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
-    onChange(computeValue(e.clientX));
+    const next = computeValue(e.clientX);
+    setDragValue(next);
+    onPreview?.(next);
+    if (!onCommit) {
+      onChange?.(next);
+    }
   };
 
-  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    if (dragging) {
+  const finishDrag = (e: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    if (!dragging) return;
+    try {
       e.currentTarget.releasePointerCapture(e.pointerId);
-      setDragging(false);
+    } catch {
+      // ignore if already released
+    }
+    const finalVal = dragValue ?? computeValue(e.clientX);
+    setDragging(false);
+    setDragValue(null);
+    onPreview?.(null);
+    if (!cancelled) {
+      if (onCommit) {
+        onCommit(finalVal);
+      } else {
+        onChange?.(finalVal);
+      }
     }
   };
 
@@ -67,8 +97,8 @@ export function CapsuleSlider({
       ref={trackRef}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerUp={(e) => finishDrag(e, false)}
+      onPointerCancel={(e) => finishDrag(e, true)}
       className={`group relative flex cursor-pointer touch-none items-center ${
         variant === "progress" ? "h-5" : "h-5"
       } ${className}`}

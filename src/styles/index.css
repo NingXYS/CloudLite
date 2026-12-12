@@ -151,6 +151,13 @@
   :where(button, a, [tabindex], input, select, textarea):focus {
     outline: none;
   }
+
+  /* 窗口隐藏/最小化至托盘时全局暂停 CSS 动画，确保后台零合成与零 GPU 占用 */
+  :root[data-hidden="true"] *,
+  :root[data-hidden="true"] *::before,
+  :root[data-hidden="true"] *::after {
+    animation-play-state: paused !important;
+  }
 }
 
 .font-mono-num {
@@ -467,7 +474,6 @@
   -webkit-text-fill-color: transparent;
   color: transparent;
   transform: translate3d(0, var(--w-lift, 0px), 0);
-  filter: drop-shadow(0 0 calc(var(--w-glow, 0) * 10px) var(--np-word-halo));
   will-change: transform;
 }
 

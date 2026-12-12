@@ -21,6 +21,7 @@ const SEARCH_TABS: { key: SearchTab; label: string }[] = [
 ];
 
 function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0:00";
   const totalSecs = Math.floor(ms / 1000);
   const m = Math.floor(totalSecs / 60);
   const s = totalSecs % 60;
@@ -212,16 +213,37 @@ export function SearchView() {
     }
   }, [searchTab, searchPlaylists, prefetchPlaylistPreviews]);
 
-  const handlePlayPlaylist = async (id: number) => {
-    try {
-      const detail = await api.getPlaylistTracks(id, false);
-      if (detail.tracks.length > 0) {
-        await api.playPlaylist(detail.tracks, 0);
-      }
-    } catch {
+  const handleOpenPlaylist = useCallback(
+    (id: number) => {
       void selectPlaylist(id);
-    }
-  };
+    },
+    [selectPlaylist]
+  );
+
+  const handlePlayPlaylist = useCallback(
+    (id: number) => {
+      void (async () => {
+        try {
+          const detail = await api.getPlaylistTracks(id, false);
+          if (detail.tracks.length > 0) {
+            await api.playPlaylist(detail.tracks, 0);
+          }
+        } catch {
+          void selectPlaylist(id);
+        }
+      })();
+    },
+    [selectPlaylist]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -527,8 +549,8 @@ export function SearchView() {
                             : `${pl.track_count} 首`
                         }
                         subtitle={pl.creator_name || undefined}
-                        onOpen={() => void selectPlaylist(pl.id)}
-                        onPlayAll={() => void handlePlayPlaylist(pl.id)}
+                        onOpen={handleOpenPlaylist}
+                        onPlayAll={handlePlayPlaylist}
                       />
                     ))}
                   </div>

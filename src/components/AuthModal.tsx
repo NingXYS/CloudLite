@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { RefreshCw, Smartphone } from "lucide-react";
 import { api } from "../api/tauri";
@@ -12,51 +12,79 @@ export function AuthModal() {
   const [scanNickname, setScanNickname] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const flowSeqRef = useRef(0);
 
-  const startQrFlow = async () => {
-    if (timerRef.current) {
-      window.clearInterval(timerRef.current);
+  const clearPollTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+  }, []);
+
+  const startQrFlow = useCallback(async () => {
+    clearPollTimer();
+    const mySeq = ++flowSeqRef.current;
     setError(null);
     setStatus("waiting");
     setScanNickname(null);
 
     try {
       const { unikey, qr_url } = await api.authQrCreate();
+      if (!mountedRef.current || mySeq !== flowSeqRef.current) return;
       const dataUrl = await QRCode.toDataURL(qr_url, {
         width: 220,
         margin: 2,
         color: { dark: "#14171f", light: "#ffffff" },
       });
+      if (!mountedRef.current || mySeq !== flowSeqRef.current) return;
       setQrDataUrl(dataUrl);
 
-      timerRef.current = window.setInterval(async () => {
+      const pollOnce = async () => {
+        if (!mountedRef.current || mySeq !== flowSeqRef.current) return;
         try {
           const res = await api.authQrPoll(unikey);
+          if (!mountedRef.current || mySeq !== flowSeqRef.current) return;
           setStatus(res.status);
           if (res.nickname) setScanNickname(res.nickname);
           if (res.status === "authorized" && res.user) {
-            if (timerRef.current) window.clearInterval(timerRef.current);
+            clearPollTimer();
             setAuthenticated(res.user);
-          } else if (res.status === "expired") {
-            if (timerRef.current) window.clearInterval(timerRef.current);
+            return;
+          }
+          if (res.status === "expired") {
+            clearPollTimer();
+            return;
           }
         } catch (e) {
+          if (!mountedRef.current || mySeq !== flowSeqRef.current) return;
           setError(String(e));
         }
+        if (mountedRef.current && mySeq === flowSeqRef.current) {
+          timerRef.current = window.setTimeout(() => {
+            void pollOnce();
+          }, 2000);
+        }
+      };
+
+      timerRef.current = window.setTimeout(() => {
+        void pollOnce();
       }, 2000);
     } catch (e) {
+      if (!mountedRef.current || mySeq !== flowSeqRef.current) return;
       setError(String(e));
     }
-  };
+  }, [clearPollTimer, setAuthenticated]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void startQrFlow();
     return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
+      mountedRef.current = false;
+      flowSeqRef.current++;
+      clearPollTimer();
     };
-  }, []);
+  }, [startQrFlow, clearPollTimer]);
 
   return (
     <div className="flex h-full w-full items-center justify-center px-4">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Flame,
   Loader2,
@@ -31,6 +31,177 @@ function formatCommentTime(comment: SongComment): string {
     .padStart(2, "0")}`;
 }
 
+function dedupeComments(list: SongComment[]): SongComment[] {
+  const seen = new Set<number>();
+  const out: SongComment[] = [];
+  for (const item of list) {
+    if (seen.has(item.comment_id)) continue;
+    seen.add(item.comment_id);
+    out.push(item);
+  }
+  return out;
+}
+
+function CommentComposer({
+  songId,
+  dark,
+  replyTarget,
+  onClearReply,
+  onSubmitted,
+  onNeedReload,
+}: {
+  songId: number;
+  dark: boolean;
+  replyTarget: SongComment | null;
+  onClearReply: () => void;
+  onSubmitted: (created: SongComment, forSongId: number) => void;
+  onNeedReload: () => Promise<void>;
+}) {
+  const pushNotice = usePlayerStore((s) => s.pushNotice);
+  const [draft, setDraft] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setDraft("");
+    setSubmitting(false);
+  }, [songId]);
+
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || submitting) return;
+    const targetSongId = songId;
+    const targetReply = replyTarget;
+    setSubmitting(true);
+    try {
+      const created = targetReply
+        ? await api.replySongComment(targetSongId, targetReply.comment_id, trimmed)
+        : await api.postSongComment(targetSongId, trimmed);
+      setDraft("");
+      onClearReply();
+      if (created) {
+        onSubmitted(created, targetSongId);
+      } else {
+        await onNeedReload();
+      }
+      pushNotice("comment_ok", "评论已发布");
+    } catch (err) {
+      pushNotice("comment_error", `发布失败：${formatError(err)}`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      style={
+        dark
+          ? {
+              borderColor: "var(--np-border)",
+              backgroundColor: "var(--np-surface)",
+            }
+          : undefined
+      }
+      className={`shrink-0 border-t px-3 pt-2.5 ${
+        dark
+          ? "rounded-2xl pb-3"
+          : "border-[var(--cl-hairline)] bg-[var(--cl-glass-card-bg)] pb-3"
+      }`}
+    >
+      {replyTarget && (
+        <div
+          style={
+            dark
+              ? {
+                  backgroundColor: "var(--np-hover)",
+                  color: "var(--np-fg)",
+                }
+              : undefined
+          }
+          className={`mb-1.5 flex items-center justify-between rounded-lg px-2.5 py-1 text-[11px] ${
+            dark ? "" : "bg-[var(--cl-primary-soft)] text-[var(--cl-primary)]"
+          }`}
+        >
+          <span className="truncate">回复 @{replyTarget.user.nickname}</span>
+          <button
+            type="button"
+            onClick={onClearReply}
+            className="ml-2 shrink-0 rounded p-0.5 hover:bg-white/15"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+      <div className="flex items-end gap-2">
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              void handleSubmit();
+            }
+          }}
+          placeholder={
+            replyTarget
+              ? `回复 @${replyTarget.user.nickname}...`
+              : "写下你的评论... (Ctrl+Enter 发送)"
+          }
+          maxLength={140}
+          rows={2}
+          style={
+            dark
+              ? {
+                  backgroundColor: "var(--np-inset)",
+                  borderColor: "var(--np-border)",
+                  color: "var(--np-fg)",
+                }
+              : undefined
+          }
+          className={
+            dark
+              ? "min-h-[52px] flex-1 resize-none rounded-xl border px-3 py-2 text-xs placeholder:text-white/40 outline-none focus:border-white/35"
+              : "glass-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs placeholder-[var(--cl-silver)] outline-none"
+          }
+        />
+        <div className="flex flex-col items-end gap-1">
+          <span
+            className={`font-mono-num text-[10px] ${dark ? "" : "text-[var(--cl-silver)]"}`}
+            style={dark ? { color: "var(--np-idle)" } : undefined}
+          >
+            {draft.length}/140
+          </span>
+          <button
+            type="submit"
+            disabled={!draft.trim() || submitting}
+            style={
+              dark
+                ? {
+                    backgroundColor: "var(--np-selected)",
+                    color: "var(--np-selected-ink)",
+                  }
+                : undefined
+            }
+            className={
+              dark
+                ? "inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-semibold transition active:scale-95 disabled:opacity-45"
+                : "glass-cta inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-medium disabled:opacity-50"
+            }
+          >
+            {submitting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+            发送
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
 export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) {
   const currentUid = useAuthStore((s) => s.user?.uid ?? 0);
   const pushNotice = usePlayerStore((s) => s.pushNotice);
@@ -43,75 +214,75 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState("");
   const [replyTarget, setReplyTarget] = useState<SongComment | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const reqSeqRef = useRef(0);
+  const activeSongIdRef = useRef(songId);
+  activeSongIdRef.current = songId;
 
   const loadInitial = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     setReplyTarget(null);
     setConfirmDeleteId(null);
     try {
       const page = await api.getSongComments(songId, 20, 0, 0);
+      if (seq !== reqSeqRef.current) return;
       setHotComments(page.hot_comments);
       setComments(page.comments);
       setTotal(page.total);
       setHasMore(page.has_more);
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       setError(formatError(e));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [songId]);
 
   useEffect(() => {
     void loadInitial();
+    return () => {
+      reqSeqRef.current++;
+    };
   }, [loadInitial]);
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasMore) return;
+    const seq = reqSeqRef.current;
     setLoadingMore(true);
     try {
       const lastTime = comments[comments.length - 1]?.time_ms ?? 0;
       const page = await api.getSongComments(songId, 20, comments.length, lastTime);
-      setComments((prev) => [...prev, ...page.comments]);
+      if (seq !== reqSeqRef.current) return;
+      setComments((prev) => dedupeComments([...prev, ...page.comments]));
       setHasMore(page.has_more);
       setTotal(page.total || total);
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       pushNotice("comment_error", `加载更多评论失败：${formatError(e)}`);
     } finally {
-      setLoadingMore(false);
+      if (seq === reqSeqRef.current) {
+        setLoadingMore(false);
+      }
     }
   };
 
-  const handleSubmit = async (e?: FormEvent) => {
-    e?.preventDefault();
-    const trimmed = draft.trim();
-    if (!trimmed || submitting) return;
-    setSubmitting(true);
-    try {
-      const created = replyTarget
-        ? await api.replySongComment(songId, replyTarget.comment_id, trimmed)
-        : await api.postSongComment(songId, trimmed);
-      setDraft("");
-      setReplyTarget(null);
-      if (created) {
-        setComments((prev) => [created, ...prev]);
-        setTotal((t) => t + 1);
-      } else {
-        await loadInitial();
-      }
-      pushNotice("comment_ok", "评论已发布");
-    } catch (err) {
-      pushNotice("comment_error", `发布失败：${formatError(err)}`);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const handleCommentSubmitted = useCallback(
+    (created: SongComment, forSongId: number) => {
+      if (forSongId !== activeSongIdRef.current) return;
+      setComments((prev) => dedupeComments([created, ...prev]));
+      setTotal((t) => t + 1);
+    },
+    []
+  );
 
   const handleToggleLike = async (comment: SongComment) => {
+    const targetSongId = songId;
     const nextLiked = !comment.liked;
     const patch = (list: SongComment[]) =>
       list.map((c) =>
@@ -128,27 +299,32 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
     setComments((prev) => patch(prev));
 
     try {
-      await api.likeSongComment(songId, comment.comment_id, nextLiked);
+      await api.likeSongComment(targetSongId, comment.comment_id, nextLiked);
     } catch (err) {
-      const rollback = (list: SongComment[]) =>
-        list.map((c) =>
-          c.comment_id === comment.comment_id
-            ? { ...c, liked: comment.liked, liked_count: comment.liked_count }
-            : c
-        );
-      setHotComments((prev) => rollback(prev));
-      setComments((prev) => rollback(prev));
+      if (targetSongId === activeSongIdRef.current) {
+        const rollback = (list: SongComment[]) =>
+          list.map((c) =>
+            c.comment_id === comment.comment_id
+              ? { ...c, liked: comment.liked, liked_count: comment.liked_count }
+              : c
+          );
+        setHotComments((prev) => rollback(prev));
+        setComments((prev) => rollback(prev));
+      }
       pushNotice("comment_like_err", `点赞失败：${formatError(err)}`);
     }
   };
 
   const handleDelete = async (commentId: number) => {
+    const targetSongId = songId;
     try {
-      await api.deleteSongComment(songId, commentId);
-      setHotComments((prev) => prev.filter((c) => c.comment_id !== commentId));
-      setComments((prev) => prev.filter((c) => c.comment_id !== commentId));
-      setTotal((t) => Math.max(0, t - 1));
-      setConfirmDeleteId(null);
+      await api.deleteSongComment(targetSongId, commentId);
+      if (targetSongId === activeSongIdRef.current) {
+        setHotComments((prev) => prev.filter((c) => c.comment_id !== commentId));
+        setComments((prev) => prev.filter((c) => c.comment_id !== commentId));
+        setTotal((t) => Math.max(0, t - 1));
+        setConfirmDeleteId(null);
+      }
       pushNotice("comment_del", "评论已删除");
     } catch (err) {
       pushNotice("comment_del_err", `删除失败：${formatError(err)}`);
@@ -400,113 +576,15 @@ export function CommentPanel({ songId, variant = "drawer" }: CommentPanelProps) 
         )}
       </div>
 
-      {/* 底部发表/回复输入框 */}
-      <form
-        onSubmit={handleSubmit}
-        style={
-          dark
-            ? {
-                borderColor: "var(--np-border)",
-                backgroundColor: "var(--np-surface-soft)",
-              }
-            : undefined
-        }
-        className={`shrink-0 border-t px-3 pt-2.5 ${
-          dark
-            ? "rounded-2xl pb-3 backdrop-blur-xl"
-            : "border-[var(--cl-hairline)] bg-[var(--cl-glass-card-bg)] pb-3"
-        }`}
-      >
-        {replyTarget && (
-          <div
-            style={
-              dark
-                ? {
-                    backgroundColor: "var(--np-hover)",
-                    color: "var(--np-fg)",
-                  }
-                : undefined
-            }
-            className={`mb-1.5 flex items-center justify-between rounded-lg px-2.5 py-1 text-[11px] ${
-              dark ? "" : "bg-[var(--cl-primary-soft)] text-[var(--cl-primary)]"
-            }`}
-          >
-            <span className="truncate">回复 @{replyTarget.user.nickname}</span>
-            <button
-              type="button"
-              onClick={() => setReplyTarget(null)}
-              className="ml-2 shrink-0 rounded p-0.5 hover:bg-white/15"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
-        )}
-        <div className="flex items-end gap-2">
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
-            placeholder={
-              replyTarget
-                ? `回复 @${replyTarget.user.nickname}...`
-                : "写下你的评论... (Ctrl+Enter 发送)"
-            }
-            maxLength={140}
-            rows={2}
-            style={
-              dark
-                ? {
-                    backgroundColor: "var(--np-inset)",
-                    borderColor: "var(--np-border)",
-                    color: "var(--np-fg)",
-                  }
-                : undefined
-            }
-            className={
-              dark
-                ? "min-h-[52px] flex-1 resize-none rounded-xl border px-3 py-2 text-xs placeholder:text-white/40 outline-none focus:border-white/35"
-                : "glass-input min-h-[52px] flex-1 resize-none rounded-xl px-3 py-2 text-xs placeholder-[var(--cl-silver)] outline-none"
-            }
-          />
-          <div className="flex flex-col items-end gap-1">
-            <span
-              className={`font-mono-num text-[10px] ${dark ? "" : "text-[var(--cl-silver)]"}`}
-              style={dark ? { color: "var(--np-idle)" } : undefined}
-            >
-              {draft.length}/140
-            </span>
-            <button
-              type="submit"
-              disabled={!draft.trim() || submitting}
-              style={
-                dark
-                  ? {
-                      backgroundColor: "var(--np-selected)",
-                      color: "var(--np-selected-ink)",
-                    }
-                  : undefined
-              }
-              className={
-                dark
-                  ? "inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-semibold transition active:scale-95 disabled:opacity-45"
-                  : "glass-cta inline-flex h-8 items-center gap-1 rounded-xl px-3 text-xs font-medium disabled:opacity-50"
-              }
-            >
-              {submitting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Send className="h-3.5 w-3.5" />
-              )}
-              发送
-            </button>
-          </div>
-        </div>
-      </form>
+      {/* 底部发表/回复输入框（独立组件，输入时不触发评论列表重渲染） */}
+      <CommentComposer
+        songId={songId}
+        dark={dark}
+        replyTarget={replyTarget}
+        onClearReply={() => setReplyTarget(null)}
+        onSubmitted={handleCommentSubmitted}
+        onNeedReload={loadInitial}
+      />
     </div>
   );
 }

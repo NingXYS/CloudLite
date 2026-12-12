@@ -28,7 +28,7 @@ export function ImmersiveSlider({
   const [dragValue, setDragValue] = useState<number | null>(null);
   const [hovered, setHovered] = useState(false);
 
-  const safeMax = Math.max(max, 0.001);
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
   const displayed = dragging && dragValue !== null ? dragValue : value;
   const ratio = Math.max(0, Math.min(1, displayed / safeMax));
   const percent = `${(ratio * 100).toFixed(2)}%`;
