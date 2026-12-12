@@ -29,19 +29,24 @@ pub async fn library_get_playlists(
     let uid = current_uid(&state).await?;
 
     if !force_refresh {
-        if let Some(cached) = load_playlists_cache(uid) {
+        if let Ok(Some(cached)) =
+            tokio::task::spawn_blocking(move || load_playlists_cache(uid)).await
+        {
             return Ok(cached);
         }
     }
 
     match state.protocol.get_user_playlists(uid).await {
         Ok(playlists) => {
-            save_playlists_cache(uid, &playlists);
+            let to_save = playlists.clone();
+            tokio::task::spawn_blocking(move || save_playlists_cache(uid, &to_save));
             Ok(playlists)
         }
         Err(err) => {
             if !force_refresh {
-                if let Some(stale) = load_playlists_cache_stale(uid) {
+                if let Ok(Some(stale)) =
+                    tokio::task::spawn_blocking(move || load_playlists_cache_stale(uid)).await
+                {
                     tracing::warn!("获取歌单列表失败，回退至本地缓存: {err}");
                     return Ok(stale);
                 }
@@ -58,19 +63,25 @@ pub async fn library_get_playlist_tracks(
     force_refresh: bool,
 ) -> Result<PlaylistDetail, AppError> {
     if !force_refresh {
-        if let Some(cached) = load_playlist_detail_cache(playlist_id) {
+        if let Ok(Some(cached)) =
+            tokio::task::spawn_blocking(move || load_playlist_detail_cache(playlist_id)).await
+        {
             return Ok(cached);
         }
     }
 
     match state.protocol.get_playlist_detail(playlist_id).await {
         Ok(detail) => {
-            save_playlist_detail_cache(&detail);
+            let to_save = detail.clone();
+            tokio::task::spawn_blocking(move || save_playlist_detail_cache(&to_save));
             Ok(detail)
         }
         Err(err) => {
             if !force_refresh {
-                if let Some(stale) = load_playlist_detail_cache_stale(playlist_id) {
+                if let Ok(Some(stale)) =
+                    tokio::task::spawn_blocking(move || load_playlist_detail_cache_stale(playlist_id))
+                        .await
+                {
                     tracing::warn!("获取歌单详情失败，回退至本地缓存: {err}");
                     return Ok(stale);
                 }
@@ -87,24 +98,35 @@ pub async fn library_get_playlist_preview(
     limit: Option<usize>,
 ) -> Result<Vec<Track>, AppError> {
     let take = limit.unwrap_or(3).clamp(1, 10);
-    if let Some(detail) = load_playlist_detail_cache(playlist_id) {
-        return Ok(detail.tracks.into_iter().take(take).collect());
-    }
-    if let Some(cached) = load_playlist_preview_cache(playlist_id) {
-        return Ok(cached.into_iter().take(take).collect());
+    if let Ok(Some(tracks)) = tokio::task::spawn_blocking(move || {
+        if let Some(detail) = load_playlist_detail_cache(playlist_id) {
+            return Some(detail.tracks.into_iter().take(take).collect());
+        }
+        load_playlist_preview_cache(playlist_id)
+            .map(|cached| cached.into_iter().take(take).collect())
+    })
+    .await
+    {
+        return Ok(tracks);
     }
 
     match state.protocol.get_playlist_preview(playlist_id, take).await {
         Ok(tracks) => {
-            save_playlist_preview_cache(playlist_id, &tracks);
+            let to_save = tracks.clone();
+            tokio::task::spawn_blocking(move || save_playlist_preview_cache(playlist_id, &to_save));
             Ok(tracks)
         }
         Err(err) => {
-            if let Some(stale) = load_playlist_detail_cache_stale(playlist_id) {
-                return Ok(stale.tracks.into_iter().take(take).collect());
-            }
-            if let Some(stale_prev) = load_playlist_preview_cache_stale(playlist_id) {
-                return Ok(stale_prev.into_iter().take(take).collect());
+            if let Ok(Some(stale)) = tokio::task::spawn_blocking(move || {
+                if let Some(stale) = load_playlist_detail_cache_stale(playlist_id) {
+                    return Some(stale.tracks.into_iter().take(take).collect());
+                }
+                load_playlist_preview_cache_stale(playlist_id)
+                    .map(|p| p.into_iter().take(take).collect())
+            })
+            .await
+            {
+                return Ok(stale);
             }
             Err(err)
         }
@@ -246,19 +268,25 @@ pub async fn library_get_daily_recommend(
 
     let day_key = current_recommend_day_key();
     if !force_refresh {
-        if let Some(cached) = load_daily_recommend_cache(uid, &day_key) {
+        let dk = day_key.clone();
+        if let Ok(Some(cached)) =
+            tokio::task::spawn_blocking(move || load_daily_recommend_cache(uid, &dk)).await
+        {
             return Ok(cached);
         }
     }
 
     match state.protocol.get_daily_recommend().await {
         Ok(result) => {
-            save_daily_recommend_cache(uid, &result);
+            let to_save = result.clone();
+            tokio::task::spawn_blocking(move || save_daily_recommend_cache(uid, &to_save));
             Ok(result)
         }
         Err(err) => {
             if !force_refresh {
-                if let Some(stale) = load_daily_recommend_cache_stale(uid) {
+                if let Ok(Some(stale)) =
+                    tokio::task::spawn_blocking(move || load_daily_recommend_cache_stale(uid)).await
+                {
                     tracing::warn!("获取每日推荐失败，回退至本地缓存: {err}");
                     return Ok(stale);
                 }
@@ -273,25 +301,31 @@ pub async fn library_get_song_lyric(
     state: State<'_, AppState>,
     song_id: u64,
 ) -> Result<LyricData, AppError> {
-    if let Some(cached) = load_lyric_cache(song_id) {
+    if let Ok(Some(cached)) =
+        tokio::task::spawn_blocking(move || load_lyric_cache(song_id)).await
+    {
         return Ok(cached);
     }
 
     let lyric = state.protocol.get_song_lyric(song_id).await?;
-    save_lyric_cache(&lyric);
+    let to_save = lyric.clone();
+    tokio::task::spawn_blocking(move || save_lyric_cache(&to_save));
     Ok(lyric)
 }
 
 #[tauri::command]
 pub async fn library_get_liked_ids(state: State<'_, AppState>) -> Result<Vec<u64>, AppError> {
     let uid = current_uid(&state).await?;
-    if let Some(cached) = load_liked_ids_cache(uid) {
+    if let Ok(Some(cached)) =
+        tokio::task::spawn_blocking(move || load_liked_ids_cache(uid)).await
+    {
         *state.liked_ids.write().await = cached.iter().copied().collect();
         state.refresh_tray().await;
         return Ok(cached);
     }
     let ids = state.protocol.get_liked_song_ids(uid).await?;
-    save_liked_ids_cache(uid, &ids);
+    let to_save = ids.clone();
+    tokio::task::spawn_blocking(move || save_liked_ids_cache(uid, &to_save));
     *state.liked_ids.write().await = ids.iter().copied().collect();
     state.refresh_tray().await;
     Ok(ids)

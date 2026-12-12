@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gstreamer as gst;
@@ -7,6 +8,7 @@ use tracing::debug;
 
 use crate::error::AppError;
 use crate::models::ChorusSegment;
+use crate::player::gst_engine::ensure_gst_init;
 
 pub const WAVEFORM_BARS: usize = 84;
 const LEVEL_INTERVAL_NS: u64 = 150_000_000; // 150ms 采样粒度，3 分钟歌曲约 1200 个原始响度点
@@ -15,14 +17,27 @@ const ANALYSIS_TIMEOUT_SECS: u64 = 12;
 /// 使用 GStreamer 离线无声极速管道（`filesrc ! decodebin ! audioconvert ! level ! fakesink sync=false`）
 /// 对已落盘的本地临时音频文件提取整首歌的真实 RMS 响度包络，降采样并塑形为 84 段山峰波形 [0.0, 1.0]。
 pub fn extract_waveform_from_file(path: &Path, bars: usize) -> Result<Vec<f32>, AppError> {
+    let cancel = AtomicBool::new(false);
+    extract_waveform_from_file_cancellable(path, bars, &cancel)
+}
+
+/// 可中断版本的离线波形提取：切歌或退出应用时置位 `cancel`，50ms 内即刻释放 GStreamer 管道与临时文件句柄。
+pub fn extract_waveform_from_file_cancellable(
+    path: &Path,
+    bars: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<f32>, AppError> {
     if bars == 0 {
         return Ok(Vec::new());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::Player("波形分析已取消".to_string()));
     }
     if !path.exists() {
         return Err(AppError::Player("本地音频缓存文件不存在".to_string()));
     }
 
-    gst::init().map_err(|e| AppError::Player(format!("初始化 GStreamer 失败: {e}")))?;
+    ensure_gst_init()?;
 
     let pipeline = gst::Pipeline::new();
     let filesrc = gst::ElementFactory::make("filesrc")
@@ -86,7 +101,11 @@ pub fn extract_waveform_from_file(path: &Path, bars: usize) -> Result<Vec<f32>, 
     let started = Instant::now();
 
     while started.elapsed() < Duration::from_secs(ANALYSIS_TIMEOUT_SECS) {
-        let Some(msg) = bus.timed_pop(Some(gst::ClockTime::from_mseconds(250))) else {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(AppError::Player("波形分析已取消".to_string()));
+        }
+        let Some(msg) = bus.timed_pop(Some(gst::ClockTime::from_mseconds(50))) else {
             continue;
         };
         use gst::MessageView;
@@ -182,7 +201,7 @@ pub fn normalize_waveform_db(samples_db: &[f32], bars: usize) -> Vec<f32> {
     let ceil_db = p98.max(floor_db + 10.0);
     let span = (ceil_db - floor_db).max(1.0);
 
-    let mut raw: Vec<f32> = bucket_db
+    let raw: Vec<f32> = bucket_db
         .into_iter()
         .map(|db| {
             let norm = ((db - floor_db) / span).clamp(0.0, 1.0);
@@ -193,16 +212,15 @@ pub fn normalize_waveform_db(samples_db: &[f32], bars: usize) -> Vec<f32> {
 
     // 轻度 5 点高斯平滑，勾勒细腻连绵的山峦曲线
     let mut smooth = vec![0.0_f32; bars];
-    for i in 0..bars {
+    for (i, slot) in smooth.iter_mut().enumerate() {
         let m2 = raw[i.saturating_sub(2)];
         let m1 = raw[i.saturating_sub(1)];
         let c = raw[i];
         let p1 = raw[(i + 1).min(bars - 1)];
         let p2 = raw[(i + 2).min(bars - 1)];
-        smooth[i] = (m2 * 0.08 + m1 * 0.22 + c * 0.40 + p1 * 0.22 + p2 * 0.08).clamp(0.0, 1.0);
+        *slot = (m2 * 0.08 + m1 * 0.22 + c * 0.40 + p1 * 0.22 + p2 * 0.08).clamp(0.0, 1.0);
     }
-    raw.copy_from_slice(&smooth);
-    raw
+    smooth
 }
 
 /// 当网易云 `/api/song/chorus` 未返回官方副歌时间戳时，从真实全曲响度曲线中识别 1~2 个高潮起跳点。

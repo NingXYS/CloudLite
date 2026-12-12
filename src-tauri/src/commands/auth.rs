@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Emitter, State};
@@ -18,6 +18,7 @@ pub struct AppState {
     pub player: Arc<PlayerController>,
     pub current_user: Arc<RwLock<Option<UserProfile>>>,
     pub liked_ids: Arc<RwLock<HashSet<u64>>>,
+    pub auth_epoch: Arc<AtomicU64>,
     pub close_to_tray: Arc<AtomicBool>,
     pub is_quitting: Arc<AtomicBool>,
     pub tray: Arc<Mutex<Option<TrayController>>>,
@@ -25,12 +26,14 @@ pub struct AppState {
 
 impl AppState {
     pub async fn refresh_tray(&self) {
-        let snap = self.player.get_state().await;
-        let liked = self.liked_ids.read().await.clone();
-        if let Ok(guard) = self.tray.lock() {
-            if let Some(ctrl) = guard.as_ref() {
-                ctrl.refresh(&snap, &liked);
-            }
+        let snap = self.player.snapshot_meta().await;
+        let is_liked = match snap.current_track.as_ref() {
+            Some(t) => self.liked_ids.read().await.contains(&t.id),
+            None => false,
+        };
+        let ctrl_opt = self.tray.lock().ok().and_then(|g| g.clone());
+        if let Some(ctrl) = ctrl_opt {
+            ctrl.refresh(&snap, is_liked);
         }
     }
 }
@@ -73,6 +76,7 @@ pub async fn auth_restore(
     }
 
     let cookies = creds.cookies;
+    let epoch = state.auth_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     state.protocol.set_cookies(cookies.clone()).await;
 
     // 若已有缓存用户信息，毫秒级乐观放行进入主页，同时在后台静默校验 Cookie 有效性
@@ -81,11 +85,23 @@ pub async fn auth_restore(
 
         let protocol = Arc::clone(&state.protocol);
         let current_user = Arc::clone(&state.current_user);
+        let auth_epoch = Arc::clone(&state.auth_epoch);
         tokio::spawn(async move {
             match protocol.get_account().await {
                 Ok(Some(fresh_user)) => {
+                    if auth_epoch.load(Ordering::SeqCst) != epoch {
+                        return;
+                    }
                     *current_user.write().await = Some(fresh_user.clone());
-                    let _ = save_credentials(&cookies, Some(fresh_user.clone()));
+                    let cookies_for_save = cookies;
+                    let user_for_save = fresh_user.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        save_credentials(&cookies_for_save, Some(user_for_save))
+                    })
+                    .await;
+                    if auth_epoch.load(Ordering::SeqCst) != epoch {
+                        return;
+                    }
                     let _ = app.emit(
                         "auth:state-changed",
                         AuthState {
@@ -95,9 +111,15 @@ pub async fn auth_restore(
                     );
                 }
                 Ok(None) => {
+                    if auth_epoch.load(Ordering::SeqCst) != epoch {
+                        return;
+                    }
                     *current_user.write().await = None;
                     protocol.clear_cookies().await;
-                    let _ = clear_credentials();
+                    let _ = tokio::task::spawn_blocking(clear_credentials).await;
+                    if auth_epoch.load(Ordering::SeqCst) != epoch {
+                        return;
+                    }
                     let _ = app.emit(
                         "auth:state-changed",
                         AuthState {
@@ -121,21 +143,37 @@ pub async fn auth_restore(
     // 首次升级无缓存用户信息时同步校验一次，并回写用户信息供后续秒开
     match state.protocol.get_account().await {
         Ok(Some(user)) => {
+            if state.auth_epoch.load(Ordering::SeqCst) != epoch {
+                return Ok(AuthState {
+                    authenticated: false,
+                    user: None,
+                });
+            }
             *state.current_user.write().await = Some(user.clone());
-            let _ = save_credentials(&cookies, Some(user.clone()));
+            let user_for_save = user.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                save_credentials(&cookies, Some(user_for_save))
+            })
+            .await;
             Ok(AuthState {
                 authenticated: true,
                 user: Some(user),
             })
         }
-        _ => {
-            *state.current_user.write().await = None;
-            state.protocol.clear_cookies().await;
-            let _ = clear_credentials();
+        Ok(None) => {
+            if state.auth_epoch.load(Ordering::SeqCst) == epoch {
+                *state.current_user.write().await = None;
+                state.protocol.clear_cookies().await;
+                let _ = tokio::task::spawn_blocking(clear_credentials).await;
+            }
             Ok(AuthState {
                 authenticated: false,
                 user: None,
             })
+        }
+        Err(err) => {
+            // 临时网络错误不清空本地凭证，交由用户重试或后续恢复
+            Err(err)
         }
     }
 }
@@ -153,14 +191,19 @@ pub async fn auth_qr_poll(
 ) -> Result<QrPollResult, AppError> {
     let (res, cookies_opt) = state.protocol.poll_qr_status(&unikey).await?;
     if res.status == QrPollStatus::Authorized {
+        state.auth_epoch.fetch_add(1, Ordering::SeqCst);
         *state.current_user.write().await = res.user.clone();
-        if let Some(cookies) = cookies_opt {
-            save_credentials(&cookies, res.user.clone())?;
+        let cookies_to_save = if let Some(cookies) = cookies_opt {
+            Some(cookies)
         } else {
             let exported = state.protocol.export_cookies().await;
-            if !exported.is_empty() {
-                save_credentials(&exported, res.user.clone())?;
-            }
+            (!exported.is_empty()).then_some(exported)
+        };
+        if let Some(cookies) = cookies_to_save {
+            let user_for_save = res.user.clone();
+            tokio::task::spawn_blocking(move || save_credentials(&cookies, user_for_save))
+                .await
+                .map_err(|e| AppError::Storage(format!("保存登录凭证任务异常: {e}")))??;
         }
         let _ = app.emit(
             "auth:state-changed",
@@ -175,13 +218,19 @@ pub async fn auth_qr_poll(
 
 #[tauri::command]
 pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    state.auth_epoch.fetch_add(1, Ordering::SeqCst);
     state.player.clear_queue().await?;
     *state.current_user.write().await = None;
     state.liked_ids.write().await.clear();
     state.refresh_tray().await;
     state.protocol.clear_cookies().await;
-    clear_credentials()?;
-    clear_all_cache();
+    tokio::task::spawn_blocking(|| {
+        let res = clear_credentials();
+        clear_all_cache();
+        res
+    })
+    .await
+    .map_err(|e| AppError::Storage(format!("清理登录凭证任务异常: {e}")))??;
     let _ = app.emit(
         "auth:state-changed",
         AuthState {

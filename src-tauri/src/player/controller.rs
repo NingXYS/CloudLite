@@ -1,9 +1,10 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, Mutex, Semaphore};
 use tracing::{info, warn};
 
 use crate::error::AppError;
@@ -15,7 +16,7 @@ use crate::player::backend::{AudioBackend, AudioBackendEvent};
 use crate::player::gst_engine::GStreamerBackend;
 use crate::player::queue::PlayQueue;
 use crate::player::waveform::{
-    detect_fallback_chorus, extract_waveform_from_file, WAVEFORM_BARS,
+    detect_fallback_chorus, extract_waveform_from_file_cancellable, WAVEFORM_BARS,
 };
 use crate::protocol::NcmProtocol;
 use crate::storage::cache::{load_waveform_cache, save_waveform_cache};
@@ -23,7 +24,7 @@ use crate::storage::settings::{load_settings, update_settings};
 
 #[derive(Debug, Clone)]
 pub enum PlayerBroadcastEvent {
-    StateChanged(PlayerSnapshot),
+    StateChanged(Box<PlayerSnapshot>),
     Progress(ProgressPayload),
     Notice(NoticePayload),
     Spectrum(Vec<f32>),
@@ -49,12 +50,15 @@ struct PlayerInner {
     load_seq: u64,
     spectrum_enabled: bool,
     current_waveform: Option<TrackWaveform>,
+    waveform_cancel: Arc<AtomicBool>,
     backend: Option<Arc<dyn AudioBackend>>,
 }
 
 pub struct PlayerController {
     protocol: Arc<dyn NcmProtocol>,
     inner: Arc<Mutex<PlayerInner>>,
+    backend_init_lock: Arc<Mutex<()>>,
+    waveform_sem: Arc<Semaphore>,
     tx: broadcast::Sender<PlayerBroadcastEvent>,
 }
 
@@ -63,8 +67,10 @@ impl PlayerController {
         let settings = load_settings();
         let (tx, _) = broadcast::channel(256);
 
-        let mut queue = PlayQueue::default();
-        queue.mode = settings.play_mode;
+        let queue = PlayQueue {
+            mode: settings.play_mode,
+            ..PlayQueue::default()
+        };
 
         let inner = PlayerInner {
             queue,
@@ -85,12 +91,15 @@ impl PlayerController {
             load_seq: 0,
             spectrum_enabled: false,
             current_waveform: None,
+            waveform_cancel: Arc::new(AtomicBool::new(false)),
             backend: None,
         };
 
         Arc::new(Self {
             protocol,
             inner: Arc::new(Mutex::new(inner)),
+            backend_init_lock: Arc::new(Mutex::new(())),
+            waveform_sem: Arc::new(Semaphore::new(1)),
             tx,
         })
     }
@@ -103,15 +112,47 @@ impl PlayerController {
         self: &Arc<Self>,
     ) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send + '_>> {
         Box::pin(async move {
-            let mut guard = self.inner.lock().await;
-            if guard.backend.is_some() {
+            if self.inner.lock().await.backend.is_some() {
                 return Ok(());
             }
-            let (gst_backend, evt_rx) = GStreamerBackend::spawn()?;
-            gst_backend.set_volume(guard.volume)?;
-            let _ = gst_backend.set_spectrum_enabled(guard.spectrum_enabled);
-            guard.backend = Some(Arc::new(gst_backend));
-            drop(guard);
+            let _init_guard = self.backend_init_lock.lock().await;
+            let (volume, spectrum_enabled) = {
+                let guard = self.inner.lock().await;
+                if guard.backend.is_some() {
+                    return Ok(());
+                }
+                (guard.volume, guard.spectrum_enabled)
+            };
+
+            let (gst_backend, evt_rx) = tokio::task::spawn_blocking(move || {
+                let (backend, rx) = GStreamerBackend::spawn()?;
+                backend.set_volume(volume)?;
+                let _ = backend.set_spectrum_enabled(spectrum_enabled);
+                Ok::<_, AppError>((backend, rx))
+            })
+            .await
+            .map_err(|e| AppError::Player(format!("初始化音频后端任务失败: {e}")))??;
+
+            let backend: Arc<dyn AudioBackend> = Arc::new(gst_backend);
+            let (sync_vol, sync_spec) = {
+                let mut guard = self.inner.lock().await;
+                guard.backend = Some(Arc::clone(&backend));
+                (
+                    (guard.volume != volume).then_some(guard.volume),
+                    (guard.spectrum_enabled != spectrum_enabled).then_some(guard.spectrum_enabled),
+                )
+            };
+            if sync_vol.is_some() || sync_spec.is_some() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(v) = sync_vol {
+                        let _ = backend.set_volume(v);
+                    }
+                    if let Some(s) = sync_spec {
+                        let _ = backend.set_spectrum_enabled(s);
+                    }
+                })
+                .await;
+            }
 
             let controller = Arc::clone(self);
             tokio::spawn(async move {
@@ -125,11 +166,14 @@ impl PlayerController {
         self: Arc<Self>,
         mut evt_rx: tokio::sync::mpsc::UnboundedReceiver<AudioBackendEvent>,
     ) {
-        let mut last_progress_emit = Instant::now() - Duration::from_secs(1);
+        let mut last_progress_emit: Option<Instant> = None;
         while let Some(evt) = evt_rx.recv().await {
             match evt {
-                AudioBackendEvent::TimePos(pos) => {
+                AudioBackendEvent::TimePos(seq, pos) => {
                     let mut guard = self.inner.lock().await;
+                    if guard.load_seq != seq {
+                        continue;
+                    }
                     // 刚发起 seek 时，丢弃事件通道中残留的旧位置，避免进度条瞬间回弹
                     if let Some(seek_at) = guard.last_seek_at {
                         if seek_at.elapsed() < Duration::from_millis(600)
@@ -140,22 +184,30 @@ impl PlayerController {
                         guard.last_seek_at = None;
                     }
                     guard.position_secs = pos;
-                    if last_progress_emit.elapsed() >= Duration::from_millis(200) {
-                        last_progress_emit = Instant::now();
+                    if last_progress_emit
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(200))
+                    {
+                        last_progress_emit = Some(Instant::now());
                         let payload = ProgressPayload {
                             position_secs: guard.position_secs,
                             duration_secs: guard.duration_secs,
                             buffering: guard.buffering,
                         };
+                        drop(guard);
                         let _ = self.tx.send(PlayerBroadcastEvent::Progress(payload));
                     }
                 }
-                AudioBackendEvent::Duration(dur) => {
+                AudioBackendEvent::Duration(seq, dur) => {
                     let mut guard = self.inner.lock().await;
-                    guard.duration_secs = dur;
+                    if guard.load_seq == seq {
+                        guard.duration_secs = dur;
+                    }
                 }
-                AudioBackendEvent::Paused(paused) => {
+                AudioBackendEvent::Paused(seq, paused) => {
                     let mut guard = self.inner.lock().await;
+                    if guard.load_seq != seq {
+                        continue;
+                    }
                     if guard.queue.current().is_some() && guard.status != PlaybackStatus::Loading {
                         let next_status = if paused {
                             PlaybackStatus::Paused
@@ -164,52 +216,66 @@ impl PlayerController {
                         };
                         if guard.status != next_status {
                             guard.status = next_status;
-                            let snap = snapshot_meta_from(&guard);
+                            let snap = Box::new(snapshot_meta_from(&guard));
                             drop(guard);
                             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                         }
                     }
                 }
-                AudioBackendEvent::SampleRate(sample_rate) => {
+                AudioBackendEvent::SampleRate(seq, sample_rate) => {
                     let mut guard = self.inner.lock().await;
+                    if guard.load_seq != seq {
+                        continue;
+                    }
                     if let Some(ref mut aq) = guard.actual_quality {
                         if aq.sample_rate_hz != sample_rate {
                             aq.sample_rate_hz = sample_rate;
-                            let snap = snapshot_meta_from(&guard);
+                            let snap = Box::new(snapshot_meta_from(&guard));
                             drop(guard);
                             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                         }
                     }
                 }
-                AudioBackendEvent::Buffering(buf) => {
+                AudioBackendEvent::Buffering(seq, buf) => {
                     let mut guard = self.inner.lock().await;
+                    if guard.load_seq != seq {
+                        continue;
+                    }
                     guard.buffering = buf;
                     let payload = ProgressPayload {
                         position_secs: guard.position_secs,
                         duration_secs: guard.duration_secs,
                         buffering: buf,
                     };
+                    drop(guard);
                     let _ = self.tx.send(PlayerBroadcastEvent::Progress(payload));
                 }
-                AudioBackendEvent::TrackReady => {
-                    let (backend_opt, seek_to, pause_after, snap) = {
+                AudioBackendEvent::TrackReady(seq) => {
+                    let ready = {
                         let mut guard = self.inner.lock().await;
-                        guard.consecutive_stream_errors = 0;
-                        guard.error_handled_seq = None;
-                        let seek_to = guard.pending_seek_secs.take();
-                        let pause_after = guard.pending_pause_after_load;
-                        guard.pending_pause_after_load = false;
-                        guard.status = if pause_after {
-                            PlaybackStatus::Paused
+                        if guard.load_seq != seq {
+                            None
                         } else {
-                            PlaybackStatus::Playing
-                        };
-                        (
-                            guard.backend.clone(),
-                            seek_to,
-                            pause_after,
-                            snapshot_meta_from(&guard),
-                        )
+                            guard.consecutive_stream_errors = 0;
+                            guard.error_handled_seq = None;
+                            let seek_to = guard.pending_seek_secs.take();
+                            let pause_after = guard.pending_pause_after_load;
+                            guard.pending_pause_after_load = false;
+                            guard.status = if pause_after {
+                                PlaybackStatus::Paused
+                            } else {
+                                PlaybackStatus::Playing
+                            };
+                            Some((
+                                guard.backend.clone(),
+                                seek_to,
+                                pause_after,
+                                Box::new(snapshot_meta_from(&guard)),
+                            ))
+                        }
+                    };
+                    let Some((backend_opt, seek_to, pause_after, snap)) = ready else {
+                        continue;
                     };
                     if let Some(backend) = backend_opt {
                         let _ = tokio::task::spawn_blocking(move || {
@@ -224,27 +290,25 @@ impl PlayerController {
                     }
                     let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                 }
-                AudioBackendEvent::EndOfStream => {
-                    let seq = self.inner.lock().await.load_seq;
+                AudioBackendEvent::EndOfStream(seq) => {
                     let ctrl = Arc::clone(&self);
                     tokio::spawn(async move {
                         let _ = ctrl.play_next_internal_if_seq(false, Some(seq)).await;
                     });
                 }
-                AudioBackendEvent::StreamError(msg) => {
-                    warn!("音频后端流错误: {msg}");
-                    let seq_opt = {
+                AudioBackendEvent::StreamError(seq, msg) => {
+                    warn!("音频后端流错误 (seq={seq}): {msg}");
+                    let should_handle = {
                         let mut guard = self.inner.lock().await;
-                        // 同一 load_seq 可能在 1ms 内连发多条 GStreamer 级联错误（souphttpsrc + typefind），
-                        // 仅处理第一条，彻底杜绝并发二次触发与雪崩切歌。
-                        if guard.error_handled_seq == Some(guard.load_seq) {
-                            None
+                        // 忽略旧世代的延迟错误，且同一 load_seq 仅处理第一条 GStreamer 级联错误
+                        if guard.load_seq != seq || guard.error_handled_seq == Some(seq) {
+                            false
                         } else {
-                            guard.error_handled_seq = Some(guard.load_seq);
-                            Some(guard.load_seq)
+                            guard.error_handled_seq = Some(seq);
+                            true
                         }
                     };
-                    if let Some(seq) = seq_opt {
+                    if should_handle {
                         let ctrl = Arc::clone(&self);
                         tokio::spawn(async move {
                             ctrl.handle_stream_error(seq).await;
@@ -254,37 +318,60 @@ impl PlayerController {
                 AudioBackendEvent::Spectrum(bars) => {
                     let _ = self.tx.send(PlayerBroadcastEvent::Spectrum(bars));
                 }
-                AudioBackendEvent::DownloadCompleted(temp_path) => {
+                AudioBackendEvent::DownloadCompleted(seq, temp_path) => {
                     let info_opt = {
                         let guard = self.inner.lock().await;
-                        let song_id = guard.queue.current().map(|t| t.id);
-                        let has_peaks = guard
-                            .current_waveform
-                            .as_ref()
-                            .map(|w| Some(w.song_id) == song_id && !w.peaks.is_empty())
-                            .unwrap_or(false);
-                        if has_peaks {
+                        if guard.load_seq != seq {
                             None
                         } else {
-                            song_id.map(|id| {
-                                let existing_chorus = guard
-                                    .current_waveform
-                                    .as_ref()
-                                    .filter(|w| w.song_id == id)
-                                    .map(|w| w.chorus.clone())
-                                    .unwrap_or_default();
-                                (id, guard.load_seq, guard.duration_secs, existing_chorus)
-                            })
+                            let song_id = guard.queue.current().map(|t| t.id);
+                            let has_peaks = guard
+                                .current_waveform
+                                .as_ref()
+                                .map(|w| Some(w.song_id) == song_id && !w.peaks.is_empty())
+                                .unwrap_or(false);
+                            if has_peaks {
+                                None
+                            } else {
+                                song_id.map(|id| {
+                                    let existing_chorus = guard
+                                        .current_waveform
+                                        .as_ref()
+                                        .filter(|w| w.song_id == id)
+                                        .map(|w| w.chorus.clone())
+                                        .unwrap_or_default();
+                                    (
+                                        id,
+                                        guard.duration_secs,
+                                        existing_chorus,
+                                        Arc::clone(&guard.waveform_cancel),
+                                    )
+                                })
+                            }
                         }
                     };
 
-                    if let Some((song_id, seq, duration_secs, existing_chorus)) = info_opt {
+                    if let Some((song_id, duration_secs, existing_chorus, cancel)) = info_opt {
                         let ctrl = Arc::clone(&self);
                         tokio::spawn(async move {
+                            let Ok(_permit) = ctrl.waveform_sem.clone().acquire_owned().await else {
+                                return;
+                            };
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let cancel_for_extract = Arc::clone(&cancel);
                             let peaks_res = tokio::task::spawn_blocking(move || {
-                                extract_waveform_from_file(&temp_path, WAVEFORM_BARS)
+                                extract_waveform_from_file_cancellable(
+                                    &temp_path,
+                                    WAVEFORM_BARS,
+                                    &cancel_for_extract,
+                                )
                             })
                             .await;
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
                             let Ok(Ok(peaks)) = peaks_res else {
                                 return;
                             };
@@ -304,7 +391,11 @@ impl PlayerController {
                                 peaks,
                                 chorus,
                             };
-                            save_waveform_cache(&wf);
+                            let wf_for_cache = wf.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                save_waveform_cache(&wf_for_cache);
+                            })
+                            .await;
 
                             let mut guard = ctrl.inner.lock().await;
                             if guard.load_seq == seq
@@ -336,7 +427,7 @@ impl PlayerController {
                 let stop_now = guard.consecutive_stream_errors >= 3;
                 if stop_now {
                     guard.status = PlaybackStatus::Error;
-                    let snap = snapshot_meta_from(&guard);
+                    let snap = Box::new(snapshot_meta_from(&guard));
                     let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                     let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
                         kind: "stream_error".to_string(),
@@ -372,6 +463,11 @@ impl PlayerController {
         snapshot_with_queue(&guard)
     }
 
+    pub async fn snapshot_meta(&self) -> PlayerSnapshot {
+        let guard = self.inner.lock().await;
+        snapshot_meta_from(&guard)
+    }
+
     pub async fn get_current_waveform(&self) -> Option<TrackWaveform> {
         let guard = self.inner.lock().await;
         guard.current_waveform.clone()
@@ -380,6 +476,16 @@ impl PlayerController {
     pub async fn current_track_id(&self) -> Option<u64> {
         let guard = self.inner.lock().await;
         guard.queue.current().map(|t| t.id)
+    }
+
+    pub async fn current_track(&self) -> Option<Track> {
+        let guard = self.inner.lock().await;
+        guard.queue.current().cloned()
+    }
+
+    pub async fn play_mode(&self) -> PlayMode {
+        let guard = self.inner.lock().await;
+        guard.queue.mode
     }
 
     pub async fn play_playlist(
@@ -393,7 +499,7 @@ impl PlayerController {
             guard.consecutive_skip_count = 0;
             guard.consecutive_stream_errors = 0;
             guard.error_handled_seq = None;
-            let snap = snapshot_with_queue(&guard);
+            let snap = Box::new(snapshot_with_queue(&guard));
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         }
         self.load_current_track(None, false, false).await
@@ -406,7 +512,7 @@ impl PlayerController {
             guard.consecutive_skip_count = 0;
             guard.consecutive_stream_errors = 0;
             guard.error_handled_seq = None;
-            let snap = snapshot_with_queue(&guard);
+            let snap = Box::new(snapshot_with_queue(&guard));
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         }
         self.load_current_track(None, false, false).await
@@ -415,7 +521,7 @@ impl PlayerController {
     pub async fn enqueue_next(&self, track: Track) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
         guard.queue.enqueue_next(track);
-        let snap = snapshot_with_queue(&guard);
+        let snap = Box::new(snapshot_with_queue(&guard));
         drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
@@ -424,31 +530,42 @@ impl PlayerController {
     pub async fn enqueue_tail(&self, track: Track) -> Result<(), AppError> {
         let mut guard = self.inner.lock().await;
         guard.queue.enqueue_tail(track);
-        let snap = snapshot_with_queue(&guard);
+        let snap = Box::new(snapshot_with_queue(&guard));
         drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
 
     pub async fn remove_queue_item(self: &Arc<Self>, index: usize) -> Result<(), AppError> {
-        let (removed_current, has_next) = {
+        let (removed_current, has_next, backend_to_stop) = {
             let mut guard = self.inner.lock().await;
             let removed_cur = guard.queue.remove_at(index);
             let has_next = guard.queue.current().is_some();
+            let mut backend_to_stop = None;
             if !has_next {
                 guard.load_seq = guard.load_seq.wrapping_add(1);
+                guard.waveform_cancel.store(true, Ordering::Relaxed);
+                guard.waveform_cancel = Arc::new(AtomicBool::new(false));
                 guard.status = PlaybackStatus::Idle;
                 guard.actual_quality = None;
+                guard.current_waveform = None;
                 guard.position_secs = 0.0;
                 guard.duration_secs = 0.0;
-                if let Some(ref backend) = guard.backend {
-                    let _ = backend.stop();
-                }
+                guard.buffering = false;
+                guard.pending_seek_secs = None;
+                guard.pending_pause_after_load = false;
+                guard.last_seek_at = None;
+                guard.error_handled_seq = None;
+                backend_to_stop = guard.backend.clone();
             }
-            let snap = snapshot_with_queue(&guard);
+            let snap = Box::new(snapshot_with_queue(&guard));
             let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
-            (removed_cur, has_next)
+            (removed_cur, has_next, backend_to_stop)
         };
+
+        if let Some(backend) = backend_to_stop {
+            let _ = tokio::task::spawn_blocking(move || backend.stop()).await;
+        }
 
         if removed_current && has_next {
             self.load_current_track(None, false, false).await?;
@@ -457,18 +574,27 @@ impl PlayerController {
     }
 
     pub async fn clear_queue(&self) -> Result<(), AppError> {
-        let mut guard = self.inner.lock().await;
-        guard.load_seq = guard.load_seq.wrapping_add(1);
-        guard.queue.clear();
-        guard.status = PlaybackStatus::Idle;
-        guard.actual_quality = None;
-        guard.position_secs = 0.0;
-        guard.duration_secs = 0.0;
-        if let Some(ref backend) = guard.backend {
-            let _ = backend.stop();
+        let (backend_to_stop, snap) = {
+            let mut guard = self.inner.lock().await;
+            guard.load_seq = guard.load_seq.wrapping_add(1);
+            guard.waveform_cancel.store(true, Ordering::Relaxed);
+            guard.waveform_cancel = Arc::new(AtomicBool::new(false));
+            guard.queue.clear();
+            guard.status = PlaybackStatus::Idle;
+            guard.actual_quality = None;
+            guard.current_waveform = None;
+            guard.position_secs = 0.0;
+            guard.duration_secs = 0.0;
+            guard.buffering = false;
+            guard.pending_seek_secs = None;
+            guard.pending_pause_after_load = false;
+            guard.last_seek_at = None;
+            guard.error_handled_seq = None;
+            (guard.backend.clone(), Box::new(snapshot_with_queue(&guard)))
+        };
+        if let Some(backend) = backend_to_stop {
+            let _ = tokio::task::spawn_blocking(move || backend.stop()).await;
         }
-        let snap = snapshot_with_queue(&guard);
-        drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
@@ -509,7 +635,7 @@ impl PlayerController {
         } else {
             PlaybackStatus::Playing
         };
-        let snap = snapshot_meta_from(&guard);
+        let snap = Box::new(snapshot_meta_from(&guard));
         drop(guard);
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
@@ -520,22 +646,26 @@ impl PlayerController {
     }
 
     pub async fn prev(self: &Arc<Self>) -> Result<(), AppError> {
-        let prev_idx = {
+        let has_prev = {
             let mut guard = self.inner.lock().await;
             guard.consecutive_skip_count = 0;
-            guard.queue.prev_index()
-        };
-        if let Some(idx) = prev_idx {
-            {
-                let mut guard = self.inner.lock().await;
+            if let Some(idx) = guard.queue.prev_index() {
                 guard.queue.current_index = Some(idx);
+                true
+            } else {
+                false
             }
+        };
+        if has_prev {
             self.load_current_track(None, false, false).await?;
         }
         Ok(())
     }
 
     pub async fn seek(&self, position_secs: f64) -> Result<(), AppError> {
+        if !position_secs.is_finite() {
+            return Ok(());
+        }
         let target_pos = position_secs.max(0.0);
         let (backend_opt, payload) = {
             let mut guard = self.inner.lock().await;
@@ -559,47 +689,61 @@ impl PlayerController {
 
     pub async fn set_volume(&self, volume: u8) -> Result<(), AppError> {
         let vol = volume.min(100);
-        let mut guard = self.inner.lock().await;
-        guard.volume = vol;
-        if let Some(ref backend) = guard.backend {
-            let _ = backend.set_volume(vol);
+        let (backend_opt, snap) = {
+            let mut guard = self.inner.lock().await;
+            if guard.volume == vol {
+                return Ok(());
+            }
+            guard.volume = vol;
+            (guard.backend.clone(), Box::new(snapshot_meta_from(&guard)))
+        };
+        if let Some(backend) = backend_opt {
+            let _ = tokio::task::spawn_blocking(move || backend.set_volume(vol)).await;
         }
-        let snap = snapshot_meta_from(&guard);
-        drop(guard);
-        let _ = update_settings(|s| {
-            s.volume = vol;
+        tokio::task::spawn_blocking(move || {
+            let _ = update_settings(|s| {
+                s.volume = vol;
+            });
         });
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
 
     pub async fn set_play_mode(&self, mode: PlayMode) -> Result<(), AppError> {
-        let mut guard = self.inner.lock().await;
-        guard.queue.mode = mode;
-        let snap = snapshot_meta_from(&guard);
-        drop(guard);
-        let _ = update_settings(|s| {
-            s.play_mode = mode;
+        let snap = {
+            let mut guard = self.inner.lock().await;
+            if guard.queue.mode == mode {
+                return Ok(());
+            }
+            guard.queue.mode = mode;
+            Box::new(snapshot_meta_from(&guard))
+        };
+        tokio::task::spawn_blocking(move || {
+            let _ = update_settings(|s| {
+                s.play_mode = mode;
+            });
         });
         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
         Ok(())
     }
 
     pub async fn set_quality(self: &Arc<Self>, level: QualityLevel) -> Result<(), AppError> {
-        let (has_track, pos, was_paused) = {
+        let (has_track, pos, was_paused, snap) = {
             let mut guard = self.inner.lock().await;
             guard.preferred_quality = level;
-            let _ = update_settings(|s| {
-                s.preferred_quality = level;
-            });
-            let snap = snapshot_meta_from(&guard);
-            let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
             (
                 guard.queue.current().is_some(),
                 guard.position_secs,
                 guard.status == PlaybackStatus::Paused,
+                Box::new(snapshot_meta_from(&guard)),
             )
         };
+        tokio::task::spawn_blocking(move || {
+            let _ = update_settings(|s| {
+                s.preferred_quality = level;
+            });
+        });
+        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
 
         if has_track {
             self.load_current_track(Some(pos), was_paused, false).await?;
@@ -610,6 +754,9 @@ impl PlayerController {
     pub async fn set_spectrum_enabled(&self, enabled: bool) -> Result<(), AppError> {
         let backend_opt = {
             let mut guard = self.inner.lock().await;
+            if guard.spectrum_enabled == enabled {
+                return Ok(());
+            }
             guard.spectrum_enabled = enabled;
             guard.backend.clone()
         };
@@ -628,7 +775,7 @@ impl PlayerController {
         manual: bool,
         expected_seq: Option<u64>,
     ) -> Result<(), AppError> {
-        let next_idx = {
+        let advanced = {
             let mut guard = self.inner.lock().await;
             if let Some(seq) = expected_seq {
                 if guard.load_seq != seq {
@@ -638,18 +785,14 @@ impl PlayerController {
             if manual {
                 guard.consecutive_skip_count = 0;
             }
-            guard.queue.next_index(manual)
-        };
-        if let Some(idx) = next_idx {
-            {
-                let mut guard = self.inner.lock().await;
-                if let Some(seq) = expected_seq {
-                    if guard.load_seq != seq {
-                        return Ok(());
-                    }
-                }
+            if let Some(idx) = guard.queue.next_index(manual) {
                 guard.queue.current_index = Some(idx);
+                true
+            } else {
+                false
             }
+        };
+        if advanced {
             self.load_current_track(None, false, false).await?;
         }
         Ok(())
@@ -731,6 +874,8 @@ impl PlayerController {
         let seq = {
             let mut guard = self.inner.lock().await;
             guard.load_seq = guard.load_seq.wrapping_add(1);
+            guard.waveform_cancel.store(true, Ordering::Relaxed);
+            guard.waveform_cancel = Arc::new(AtomicBool::new(false));
             guard.error_handled_seq = None;
             guard.load_seq
         };
@@ -750,25 +895,52 @@ impl PlayerController {
                 guard.position_secs = seek_secs.unwrap_or(0.0);
                 guard.last_seek_at = None;
                 guard.duration_secs = (track.duration_ms as f64) / 1000.0;
-                if let Some(cached_wf) = load_waveform_cache(track.id) {
-                    guard.current_waveform = Some(cached_wf.clone());
-                    let _ = self.tx.send(PlayerBroadcastEvent::Waveform(cached_wf));
+                guard.pending_seek_secs = seek_secs;
+                guard.pending_pause_after_load = pause_after;
+                if !is_retry {
+                    guard.retry_count = 0;
+                }
+                let snap = Box::new(snapshot_meta_from(&guard));
+                let preferred = guard.preferred_quality;
+                drop(guard);
+                let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                (track, preferred)
+            };
+
+            // 波形缓存读取放到阻塞线程池，避免阻塞异步运行时或长时间占用 self.inner 锁
+            let song_id = track.id;
+            let cached_wf = tokio::task::spawn_blocking(move || load_waveform_cache(song_id))
+                .await
+                .ok()
+                .flatten();
+            let need_chorus_fetch = {
+                let mut guard = self.inner.lock().await;
+                if guard.load_seq != seq {
+                    return Ok(());
+                }
+                if let Some(wf) = cached_wf {
+                    guard.current_waveform = Some(wf.clone());
+                    drop(guard);
+                    let _ = self.tx.send(PlayerBroadcastEvent::Waveform(wf));
+                    false
                 } else {
-                    guard.current_waveform = Some(TrackWaveform {
-                        song_id: track.id,
+                    let empty_wf = TrackWaveform {
+                        song_id,
                         peaks: Vec::new(),
                         chorus: Vec::new(),
-                    });
-                    let _ = self.tx.send(PlayerBroadcastEvent::Waveform(TrackWaveform {
-                        song_id: track.id,
-                        peaks: Vec::new(),
-                        chorus: Vec::new(),
-                    }));
-                    let ctrl = Arc::clone(self);
-                    let song_id = track.id;
-                    tokio::spawn(async move {
-                        if let Ok(chorus) = ctrl.protocol.get_song_chorus(song_id).await {
-                            if !chorus.is_empty() {
+                    };
+                    guard.current_waveform = Some(empty_wf.clone());
+                    drop(guard);
+                    let _ = self.tx.send(PlayerBroadcastEvent::Waveform(empty_wf));
+                    true
+                }
+            };
+            if need_chorus_fetch {
+                let ctrl = Arc::clone(self);
+                tokio::spawn(async move {
+                    if let Ok(chorus) = ctrl.protocol.get_song_chorus(song_id).await {
+                        if !chorus.is_empty() {
+                            let wf_to_save = {
                                 let mut guard = ctrl.inner.lock().await;
                                 if guard.load_seq == seq
                                     && guard.queue.current().map(|t| t.id) == Some(song_id)
@@ -784,26 +956,24 @@ impl PlayerController {
                                         peaks,
                                         chorus,
                                     };
-                                    if !wf.peaks.is_empty() {
-                                        save_waveform_cache(&wf);
-                                    }
                                     guard.current_waveform = Some(wf.clone());
                                     drop(guard);
-                                    let _ = ctrl.tx.send(PlayerBroadcastEvent::Waveform(wf));
+                                    let _ = ctrl.tx.send(PlayerBroadcastEvent::Waveform(wf.clone()));
+                                    (!wf.peaks.is_empty()).then_some(wf)
+                                } else {
+                                    None
                                 }
+                            };
+                            if let Some(wf) = wf_to_save {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    save_waveform_cache(&wf);
+                                })
+                                .await;
                             }
                         }
-                    });
-                }
-                guard.pending_seek_secs = seek_secs;
-                guard.pending_pause_after_load = pause_after;
-                if !is_retry {
-                    guard.retry_count = 0;
-                }
-                let snap = snapshot_meta_from(&guard);
-                let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
-                (track, guard.preferred_quality)
-            };
+                    }
+                });
+            }
 
             let resolved = match self
                 .resolve_stream_with_fallback(track.id, preferred_quality)
@@ -814,7 +984,7 @@ impl PlayerController {
                     let mut guard = self.inner.lock().await;
                     if guard.load_seq == seq {
                         guard.status = PlaybackStatus::Error;
-                        let snap = snapshot_meta_from(&guard);
+                        let snap = Box::new(snapshot_meta_from(&guard));
                         drop(guard);
                         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
                         let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
@@ -838,33 +1008,45 @@ impl PlayerController {
                 None => {
                     let next_idx = {
                         let mut guard = self.inner.lock().await;
+                        if guard.load_seq != seq {
+                            return Ok(());
+                        }
                         guard.consecutive_skip_count += 1;
-                        let can_skip =
-                            guard.consecutive_skip_count < guard.queue.items.len().min(10);
-                        if can_skip {
+                        let can_skip = guard.queue.mode != PlayMode::RepeatOne
+                            && guard.consecutive_skip_count < guard.queue.items.len().min(10);
+                        let candidate = if can_skip {
                             guard.queue.next_index(false)
                         } else {
                             None
+                        };
+                        match candidate {
+                            Some(idx) if Some(idx) != guard.queue.current_index => {
+                                guard.queue.current_index = Some(idx);
+                                Some(idx)
+                            }
+                            _ => {
+                                guard.status = PlaybackStatus::Error;
+                                None
+                            }
                         }
                     };
                     let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
                         kind: "skipped_unavailable".to_string(),
                         message: format!("《{}》暂无版权或无法播放，已自动跳过", track.name),
                     }));
-                    if let Some(idx) = next_idx {
-                        let mut guard = self.inner.lock().await;
-                        guard.queue.current_index = Some(idx);
+                    if next_idx.is_some() {
                         seek_secs = None;
                         pause_after = false;
                         continue;
                     } else {
-                        let mut guard = self.inner.lock().await;
-                        guard.status = PlaybackStatus::Error;
-                        let snap = snapshot_meta_from(&guard);
-                        drop(guard);
-                        let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                        let guard = self.inner.lock().await;
+                        if guard.load_seq == seq {
+                            let snap = Box::new(snapshot_meta_from(&guard));
+                            drop(guard);
+                            let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+                        }
                         return Err(AppError::Player(
-                            "连续多首歌曲均无版权，已停止播放".to_string(),
+                            "当前歌曲或连续多首歌曲均无版权，已停止播放".to_string(),
                         ));
                     }
                 }
@@ -882,7 +1064,7 @@ impl PlayerController {
                 }));
             }
 
-            let (backend_opt, pause_now, snap) = {
+            let (backend_opt, pause_now) = {
                 let mut guard = self.inner.lock().await;
                 if guard.load_seq != seq {
                     return Ok(());
@@ -897,15 +1079,14 @@ impl PlayerController {
                 });
                 let pause_now = guard.pending_pause_after_load;
                 let backend_opt = guard.backend.clone();
-                let snap = snapshot_meta_from(&guard);
-                (backend_opt, pause_now, snap)
+                (backend_opt, pause_now)
             };
 
             // 切勿在持有 self.inner 互斥锁期间同步调用 GStreamer set_state，否则会阻塞事件循环与播控指令
             if let Some(backend) = backend_opt {
                 let url = stream.url.clone();
                 let load_res = tokio::task::spawn_blocking(move || {
-                    backend.load_url(&url)?;
+                    backend.load_url(&url, seq)?;
                     if pause_now {
                         let _ = backend.set_pause(true);
                     }
@@ -919,7 +1100,7 @@ impl PlayerController {
                     let mut guard = self.inner.lock().await;
                     if guard.load_seq == seq {
                         guard.status = PlaybackStatus::Error;
-                        let err_snap = snapshot_meta_from(&guard);
+                        let err_snap = Box::new(snapshot_meta_from(&guard));
                         drop(guard);
                         let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(err_snap));
                         let _ = self.tx.send(PlayerBroadcastEvent::Notice(NoticePayload {
@@ -931,15 +1112,31 @@ impl PlayerController {
                 }
             }
 
-            let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+            // 重新抓取最新快照，避免在 load_url 期间已到达的 TrackReady(Playing) 被旧的 Loading 快照回退覆盖
+            let fresh_snap = {
+                let guard = self.inner.lock().await;
+                if guard.load_seq == seq {
+                    Some(Box::new(snapshot_meta_from(&guard)))
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = fresh_snap {
+                let _ = self.tx.send(PlayerBroadcastEvent::StateChanged(snap));
+            }
             return Ok(());
         }
     }
 
     pub async fn shutdown(&self) {
-        let backend_opt = self.inner.lock().await.backend.take();
+        let backend_opt = {
+            let mut guard = self.inner.lock().await;
+            guard.load_seq = guard.load_seq.wrapping_add(1);
+            guard.waveform_cancel.store(true, Ordering::Relaxed);
+            guard.backend.take()
+        };
         if let Some(backend) = backend_opt {
-            backend.shutdown();
+            let _ = tokio::task::spawn_blocking(move || backend.shutdown()).await;
         }
     }
 }
@@ -1262,5 +1459,104 @@ mod tests {
             .await
             .unwrap();
         assert!(res.is_none());
+    }
+
+    struct DummyBackend;
+    impl AudioBackend for DummyBackend {
+        fn load_url(&self, _url: &str, _seq: u64) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn set_pause(&self, _paused: bool) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn seek_absolute(&self, _position_secs: f64) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn set_volume(&self, _volume: u8) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn set_spectrum_enabled(&self, _enabled: bool) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn shutdown(&self) {}
+    }
+
+    fn mock_track(id: u64) -> Track {
+        Track {
+            id,
+            name: format!("Track {id}"),
+            artists: vec!["Artist".to_string()],
+            artist_ids: vec![],
+            album: "Album".to_string(),
+            album_id: None,
+            cover_url: String::new(),
+            duration_ms: 180_000,
+            fee: 0,
+            available: true,
+            max_quality: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_repeat_one_stops_on_unavailable_track_without_looping() {
+        let ctrl = PlayerController::new(Arc::new(MockProtocol {
+            responses: HashMap::new(),
+        }));
+        {
+            let mut guard = ctrl.inner.lock().await;
+            guard.backend = Some(Arc::new(DummyBackend));
+            guard.queue.mode = PlayMode::RepeatOne;
+            guard.queue.replace_and_select(vec![mock_track(1), mock_track(2)], 0);
+        }
+
+        let res = ctrl.load_current_track(None, false, false).await;
+        assert!(res.is_err());
+        let guard = ctrl.inner.lock().await;
+        assert_eq!(guard.status, PlaybackStatus::Error);
+        assert_eq!(guard.consecutive_skip_count, 1);
+    }
+
+    #[tokio::test]
+    async fn test_stale_generation_events_are_ignored() {
+        let ctrl = PlayerController::new(Arc::new(MockProtocol {
+            responses: HashMap::new(),
+        }));
+        {
+            let mut guard = ctrl.inner.lock().await;
+            guard.backend = Some(Arc::new(DummyBackend));
+            guard.queue.replace_and_select(vec![mock_track(1)], 0);
+            guard.load_seq = 5;
+            guard.status = PlaybackStatus::Playing;
+            guard.position_secs = 42.0;
+            guard.duration_secs = 180.0;
+        }
+
+        let (evt_tx, evt_rx) = tokio::sync::mpsc::unbounded_channel();
+        let loop_handle = tokio::spawn(Arc::clone(&ctrl).run_backend_event_loop(evt_rx));
+
+        // 发送旧世代 seq=4 的事件，均应被丢弃
+        evt_tx.send(AudioBackendEvent::TimePos(4, 1.5)).unwrap();
+        evt_tx.send(AudioBackendEvent::Duration(4, 99.0)).unwrap();
+        evt_tx.send(AudioBackendEvent::Paused(4, true)).unwrap();
+        evt_tx.send(AudioBackendEvent::Buffering(4, true)).unwrap();
+        evt_tx
+            .send(AudioBackendEvent::StreamError(4, "stale error".to_string()))
+            .unwrap();
+
+        // 发送当前世代 seq=5 的事件，应正常生效
+        evt_tx.send(AudioBackendEvent::TimePos(5, 55.0)).unwrap();
+        evt_tx.send(AudioBackendEvent::Duration(5, 200.0)).unwrap();
+        drop(evt_tx);
+        loop_handle.await.unwrap();
+
+        let guard = ctrl.inner.lock().await;
+        assert!((guard.position_secs - 55.0).abs() < 1e-6);
+        assert!((guard.duration_secs - 200.0).abs() < 1e-6);
+        assert_eq!(guard.status, PlaybackStatus::Playing);
+        assert!(!guard.buffering);
+        assert_eq!(guard.error_handled_seq, None);
     }
 }

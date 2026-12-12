@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::Utc;
 use keyring::Entry;
@@ -13,6 +15,7 @@ use crate::storage::config_dir;
 
 const KEYRING_SERVICE: &str = "cloudlite";
 const KEYRING_USER: &str = "netease_session";
+static CRED_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionCredentials {
@@ -77,16 +80,31 @@ pub fn load_credentials() -> Result<Option<SessionCredentials>, AppError> {
     if !path.exists() {
         return Ok(None);
     }
-    let json = fs::read_to_string(&path)
-        .map_err(|e| AppError::Storage(format!("读取本地凭证文件失败: {e}")))?;
-    let creds = serde_json::from_str::<SessionCredentials>(&json)
-        .map_err(|e| AppError::Storage(format!("解析本地凭证文件失败: {e}")))?;
-    Ok(Some(creds))
+    let json = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("读取本地凭证文件失败，将重新登录: {e}");
+            return Ok(None);
+        }
+    };
+    match serde_json::from_str::<SessionCredentials>(&json) {
+        Ok(creds) => Ok(Some(creds)),
+        Err(e) => {
+            warn!("本地凭证文件已损坏，已忽略并清理: {e}");
+            let _ = fs::remove_file(&path);
+            Ok(None)
+        }
+    }
 }
 
 pub fn clear_credentials() -> Result<(), AppError> {
     if let Ok(entry) = Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-        let _ = entry.delete_credential();
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) => {
+                warn!("清理系统密钥环凭证失败: {e}");
+            }
+        }
     }
     let path = fallback_path();
     if path.exists() {
@@ -101,15 +119,37 @@ fn save_fallback_file(json: &str) -> Result<(), AppError> {
     fs::create_dir_all(&dir)
         .map_err(|e| AppError::Storage(format!("创建配置目录失败: {e}")))?;
     let path = fallback_path();
-    fs::write(&path, json)
-        .map_err(|e| AppError::Storage(format!("写入凭证文件失败: {e}")))?;
+    let seq = CRED_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".session.{}.{seq}.tmp", std::process::id()));
 
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = fs::Permissions::from_mode(0o600);
-        fs::set_permissions(&path, perms)
-            .map_err(|e| AppError::Storage(format!("设置凭证文件 0600 权限失败: {e}")))?;
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|e| AppError::Storage(format!("创建 0600 临时凭证文件失败: {e}")))?
+    };
+
+    #[cfg(not(unix))]
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| AppError::Storage(format!("创建临时凭证文件失败: {e}")))?;
+
+    if let Err(e) = file.write_all(json.as_bytes()).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage(format!("写入凭证文件失败: {e}")));
+    }
+    drop(file);
+
+    if let Err(e) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage(format!("原子更新凭证文件失败: {e}")));
     }
 
     Ok(())

@@ -1757,11 +1757,11 @@ fn parse_comment(item: &Value) -> Option<SongComment> {
     let be_replied = item["beReplied"]
         .as_array()
         .and_then(|arr| arr.first())
-        .and_then(|r| {
+        .map(|r| {
             let status = r["status"].as_i64().unwrap_or(0);
             let content_opt = r["content"].as_str();
             let deleted = status < 0 || content_opt.is_none();
-            Some(RepliedComment {
+            RepliedComment {
                 comment_id: r["beRepliedCommentId"]
                     .as_u64()
                     .or_else(|| r["commentId"].as_u64())
@@ -1769,7 +1769,7 @@ fn parse_comment(item: &Value) -> Option<SongComment> {
                 content: content_opt.unwrap_or("该评论已删除").to_string(),
                 user: parse_comment_user(&r["user"]),
                 deleted,
-            })
+            }
         });
 
     Some(SongComment {

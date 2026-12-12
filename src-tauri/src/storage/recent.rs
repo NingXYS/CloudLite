@@ -47,10 +47,8 @@ fn write_file(path: &Path, data: &RecentPlaysFile) {
         return;
     };
     let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, json).is_ok() {
-        if fs::rename(&tmp, path).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+    if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
     }
 }
 
@@ -61,7 +59,7 @@ fn merge_items(
 ) -> Vec<RecentPlayItem> {
     let mut map: HashMap<u64, RecentPlayItem> = HashMap::new();
 
-    for item in existing.into_iter().chain(incoming.into_iter()) {
+    for item in existing.into_iter().chain(incoming) {
         if item.track.id == 0 {
             continue;
         }

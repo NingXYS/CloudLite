@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +13,24 @@ use crate::models::{
 };
 use crate::storage::cache::{invalidate_liked_ids_cache, invalidate_playlist_caches};
 use crate::storage::settings::{load_settings, update_settings, TrayDisplayMode};
+
+#[derive(Clone)]
+struct TrayTrackMeta {
+    status: PlaybackStatus,
+    track: Option<Track>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct TrayMenuCache {
+    info_text: String,
+    is_playing: bool,
+    has_track: bool,
+    is_liked: bool,
+    play_mode: Option<PlayMode>,
+    display_mode: Option<TrayDisplayMode>,
+    window_visible: Option<bool>,
+    tooltip: String,
+}
 
 #[derive(Clone)]
 pub struct TrayController {
@@ -34,9 +51,10 @@ pub struct TrayController {
     prefer_translation: Arc<AtomicBool>,
     window_visible: Arc<AtomicBool>,
     current_lyric: Arc<Mutex<Option<LyricData>>>,
-    last_snapshot: Arc<Mutex<Option<PlayerSnapshot>>>,
+    last_meta: Arc<Mutex<Option<TrayTrackMeta>>>,
     last_position_secs: Arc<Mutex<f64>>,
     last_bar_title: Arc<Mutex<String>>,
+    last_menu_cache: Arc<Mutex<TrayMenuCache>>,
 }
 
 fn char_display_width(c: char) -> usize {
@@ -91,18 +109,12 @@ pub fn find_active_lyric_line(
     position_secs: f64,
     prefer_translation: bool,
 ) -> Option<&str> {
-    if lyric.instrumental || lyric.lines.is_empty() {
+    if lyric.instrumental || lyric.lines.is_empty() || !position_secs.is_finite() {
         return None;
     }
-    let mut active = None;
-    for line in &lyric.lines {
-        if line.time_secs <= position_secs + 0.15 {
-            active = Some(line);
-        } else {
-            break;
-        }
-    }
-    let line = active?;
+    let threshold = position_secs + 0.15;
+    let idx = lyric.lines.partition_point(|line| line.time_secs <= threshold);
+    let line = idx.checked_sub(1).and_then(|i| lyric.lines.get(i))?;
     let text = if prefer_translation {
         line.translation
             .as_deref()
@@ -136,9 +148,12 @@ fn display_mode_label(mode: TrayDisplayMode) -> &'static str {
 }
 
 impl TrayController {
-    pub fn refresh(&self, snap: &PlayerSnapshot, liked_ids: &HashSet<u64>) {
-        if let Ok(mut guard) = self.last_snapshot.lock() {
-            *guard = Some(snap.clone());
+    pub fn refresh(&self, snap: &PlayerSnapshot, is_liked: bool) {
+        if let Ok(mut guard) = self.last_meta.lock() {
+            *guard = Some(TrayTrackMeta {
+                status: snap.status,
+                track: snap.current_track.clone(),
+            });
         }
         if let Ok(mut guard) = self.last_position_secs.lock() {
             *guard = snap.position_secs;
@@ -152,48 +167,99 @@ impl TrayController {
 
         let has_track = snap.current_track.is_some();
         let is_playing = snap.status == PlaybackStatus::Playing;
-
         let info_text = match &snap.current_track {
             Some(t) => format_status_title(t, snap.status, 64),
             None => "未在播放".to_string(),
         };
-        let _ = self.track_info.set_text(&info_text);
-
-        let _ = self
-            .play_pause
-            .set_text(if is_playing { "暂停" } else { "播放" });
-        let _ = self.play_pause.set_enabled(has_track);
-        let _ = self.prev.set_enabled(has_track);
-        let _ = self.next.set_enabled(has_track);
-
-        let is_liked = snap
-            .current_track
-            .as_ref()
-            .is_some_and(|t| liked_ids.contains(&t.id));
-        let _ = self.like.set_text(if is_liked {
-            "♥ 取消喜欢"
-        } else {
-            "♡ 喜欢当前歌曲"
-        });
-        let _ = self.like.set_enabled(has_track);
-
-        let _ = self.play_mode.set_text(play_mode_label(snap.play_mode));
-
-        if let Ok(mode) = self.display_mode.lock() {
-            let _ = self.display_mode_item.set_text(display_mode_label(*mode));
-        }
-
+        // 先拷贝 display_mode 并立即释放锁，避免持锁跨 GTK 主线程同步调用引发死锁
+        let mode_val = self
+            .display_mode
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(TrayDisplayMode::Lyric);
         let visible = self.window_visible.load(Ordering::SeqCst);
-        let _ = self
-            .toggle_window
-            .set_text(if visible { "隐藏主窗口" } else { "显示主窗口" });
-
         let tooltip = if has_track {
             format!("CloudLite · {info_text}")
         } else {
             "CloudLite".to_string()
         };
-        let _ = self.tray.set_tooltip(Some(tooltip));
+
+        // 仅对实际发生变化的托盘菜单项发起 GTK 主线程更新，避免音量/采样率等事件反复做 12 次同步主线程往返
+        let (
+            upd_info,
+            upd_play_pause,
+            upd_has_track,
+            upd_like,
+            upd_play_mode,
+            upd_display_mode,
+            upd_visible,
+            upd_tooltip,
+        ) = if let Ok(mut cache) = self.last_menu_cache.lock() {
+            let upd_info = cache.info_text != info_text;
+            let upd_play_pause = cache.is_playing != is_playing || cache.play_mode.is_none();
+            let upd_has_track = cache.has_track != has_track || cache.play_mode.is_none();
+            let upd_like = cache.is_liked != is_liked || cache.play_mode.is_none();
+            let upd_play_mode = cache.play_mode != Some(snap.play_mode);
+            let upd_display_mode = cache.display_mode != Some(mode_val);
+            let upd_visible = cache.window_visible != Some(visible);
+            let upd_tooltip = cache.tooltip != tooltip;
+            cache.info_text = info_text.clone();
+            cache.is_playing = is_playing;
+            cache.has_track = has_track;
+            cache.is_liked = is_liked;
+            cache.play_mode = Some(snap.play_mode);
+            cache.display_mode = Some(mode_val);
+            cache.window_visible = Some(visible);
+            cache.tooltip = tooltip.clone();
+            (
+                upd_info,
+                upd_play_pause,
+                upd_has_track,
+                upd_like,
+                upd_play_mode,
+                upd_display_mode,
+                upd_visible,
+                upd_tooltip,
+            )
+        } else {
+            (true, true, true, true, true, true, true, true)
+        };
+
+        if upd_info {
+            let _ = self.track_info.set_text(&info_text);
+        }
+        if upd_play_pause {
+            let _ = self
+                .play_pause
+                .set_text(if is_playing { "暂停" } else { "播放" });
+        }
+        if upd_has_track {
+            let _ = self.play_pause.set_enabled(has_track);
+            let _ = self.prev.set_enabled(has_track);
+            let _ = self.next.set_enabled(has_track);
+            let _ = self.like.set_enabled(has_track);
+        }
+        if upd_like {
+            let _ = self.like.set_text(if is_liked {
+                "♥ 取消喜欢"
+            } else {
+                "♡ 喜欢当前歌曲"
+            });
+        }
+        if upd_play_mode {
+            let _ = self.play_mode.set_text(play_mode_label(snap.play_mode));
+        }
+        if upd_display_mode {
+            let _ = self.display_mode_item.set_text(display_mode_label(mode_val));
+        }
+        if upd_visible {
+            let _ = self
+                .toggle_window
+                .set_text(if visible { "隐藏主窗口" } else { "显示主窗口" });
+        }
+        if upd_tooltip {
+            let _ = self.tray.set_tooltip(Some(tooltip));
+        }
 
         self.update_status_bar_title();
     }
@@ -216,6 +282,24 @@ impl TrayController {
         if let Ok(mut guard) = self.last_position_secs.lock() {
             *guard = position_secs;
         }
+        // 非歌词模式或未在播放时，进度变化不会影响状态栏文字，直接短路避免无意义锁与字符串构造
+        let mode = self
+            .display_mode
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(TrayDisplayMode::Lyric);
+        if mode != TrayDisplayMode::Lyric {
+            return;
+        }
+        let is_playing = self
+            .last_meta
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| m.status == PlaybackStatus::Playing))
+            .unwrap_or(false);
+        if !is_playing {
+            return;
+        }
         self.update_status_bar_title();
     }
 
@@ -225,23 +309,23 @@ impl TrayController {
             .lock()
             .map(|g| *g)
             .unwrap_or(TrayDisplayMode::Lyric);
-        let snap_opt = self.last_snapshot.lock().ok().and_then(|g| g.clone());
+        let meta_opt = self.last_meta.lock().ok().and_then(|g| g.clone());
         let pos_secs = self.last_position_secs.lock().map(|g| *g).unwrap_or(0.0);
         let prefer_trans = self.prefer_translation.load(Ordering::SeqCst);
 
-        let bar_title = match (mode, snap_opt.as_ref()) {
+        let bar_title = match (mode, meta_opt.as_ref()) {
             (TrayDisplayMode::Hidden, _) | (_, None) => String::new(),
-            (_, Some(snap)) => {
+            (_, Some(meta)) => {
                 let is_active = matches!(
-                    snap.status,
+                    meta.status,
                     PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
                 );
-                match (&snap.current_track, is_active) {
+                match (&meta.track, is_active) {
                     (Some(track), true) => match mode {
                         TrayDisplayMode::Hidden => String::new(),
-                        TrayDisplayMode::Title => format_status_title(track, snap.status, 40),
+                        TrayDisplayMode::Title => format_status_title(track, meta.status, 40),
                         TrayDisplayMode::Lyric => {
-                            if snap.status == PlaybackStatus::Playing {
+                            if meta.status == PlaybackStatus::Playing {
                                 let lyric_line = self
                                     .current_lyric
                                     .lock()
@@ -256,10 +340,10 @@ impl TrayController {
                                     });
                                 match lyric_line {
                                     Some(line) => format_lyric_bar_text(&line, 52),
-                                    None => format_status_title(track, snap.status, 40),
+                                    None => format_status_title(track, meta.status, 40),
                                 }
                             } else {
-                                format_status_title(track, snap.status, 40)
+                                format_status_title(track, meta.status, 40)
                             }
                         }
                     },
@@ -426,7 +510,7 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                     let tray_ref = Arc::clone(&tray_slot);
                     let ah = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
-                        let snap = p.get_state().await;
+                        let snap = p.snapshot_meta().await;
                         let Some(track) = snap.current_track.clone() else {
                             return;
                         };
@@ -442,10 +526,13 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                                         guard.remove(&track.id);
                                     }
                                 }
-                                invalidate_playlist_caches();
-                                if let Some(u) = user_lock.read().await.as_ref() {
-                                    invalidate_liked_ids_cache(u.uid);
-                                }
+                                let uid_opt = user_lock.read().await.as_ref().map(|u| u.uid);
+                                tauri::async_runtime::spawn_blocking(move || {
+                                    invalidate_playlist_caches();
+                                    if let Some(uid) = uid_opt {
+                                        invalidate_liked_ids_cache(uid);
+                                    }
+                                });
                                 let _ = ah.emit(
                                     "library:like-changed",
                                     LikeChangedPayload {
@@ -464,11 +551,9 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                                         },
                                     },
                                 );
-                                let liked_snapshot = liked_lock.read().await.clone();
-                                if let Ok(guard) = tray_ref.lock() {
-                                    if let Some(ctrl) = guard.as_ref() {
-                                        ctrl.refresh(&snap, &liked_snapshot);
-                                    }
+                                let ctrl_opt = tray_ref.lock().ok().and_then(|g| g.clone());
+                                if let Some(ctrl) = ctrl_opt {
+                                    ctrl.refresh(&snap, next_like);
                                 }
                             }
                             Err(e) => {
@@ -480,8 +565,8 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                 "tray_play_mode" => {
                     let p = Arc::clone(&player);
                     tauri::async_runtime::spawn(async move {
-                        let snap = p.get_state().await;
-                        let next_mode = match snap.play_mode {
+                        let current_mode = p.play_mode().await;
+                        let next_mode = match current_mode {
                             PlayMode::Sequence => PlayMode::RepeatOne,
                             PlayMode::RepeatOne => PlayMode::Shuffle,
                             PlayMode::Shuffle => PlayMode::Sequence,
@@ -491,7 +576,9 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                 }
                 "tray_display_mode" => {
                     let next_mode = {
-                        let mut guard = display_mode_cb.lock().unwrap();
+                        let mut guard = display_mode_cb
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         let next = match *guard {
                             TrayDisplayMode::Lyric => TrayDisplayMode::Title,
                             TrayDisplayMode::Title => TrayDisplayMode::Hidden,
@@ -501,35 +588,39 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                         next
                     };
                     let _ = display_mode_item_cb.set_text(display_mode_label(next_mode));
-                    let _ = update_settings(|s| {
-                        s.tray_display_mode = Some(next_mode);
-                        s.tray_show_title = next_mode != TrayDisplayMode::Hidden;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = update_settings(|s| {
+                            s.tray_display_mode = Some(next_mode);
+                            s.tray_show_title = next_mode != TrayDisplayMode::Hidden;
+                        });
                     });
-                    if let Ok(guard) = tray_slot.lock() {
-                        if let Some(ctrl) = guard.as_ref() {
-                            ctrl.update_status_bar_title();
-                        }
+                    let ctrl_opt = tray_slot.lock().ok().and_then(|g| g.clone());
+                    if let Some(ctrl) = ctrl_opt {
+                        ctrl.update_status_bar_title();
                     }
                 }
                 "tray_lyric_translation" => {
                     let next_val = !prefer_translation_cb.load(Ordering::SeqCst);
                     prefer_translation_cb.store(next_val, Ordering::SeqCst);
                     let _ = lyric_translation_item_cb.set_checked(next_val);
-                    let _ = update_settings(|s| {
-                        s.tray_lyric_translation = next_val;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = update_settings(|s| {
+                            s.tray_lyric_translation = next_val;
+                        });
                     });
-                    if let Ok(guard) = tray_slot.lock() {
-                        if let Some(ctrl) = guard.as_ref() {
-                            ctrl.update_status_bar_title();
-                        }
+                    let ctrl_opt = tray_slot.lock().ok().and_then(|g| g.clone());
+                    if let Some(ctrl) = ctrl_opt {
+                        ctrl.update_status_bar_title();
                     }
                 }
                 "tray_close_to_tray" => {
                     let next_val = !close_to_tray_cb.load(Ordering::SeqCst);
                     close_to_tray_cb.store(next_val, Ordering::SeqCst);
                     let _ = close_to_tray_item_cb.set_checked(next_val);
-                    let _ = update_settings(|s| {
-                        s.close_to_tray = next_val;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = update_settings(|s| {
+                            s.close_to_tray = next_val;
+                        });
                     });
                 }
                 "tray_toggle_window" => {
@@ -539,6 +630,10 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
                             let _ = win.hide();
                             window_visible_cb.store(false, Ordering::SeqCst);
                             let _ = toggle_window_cb.set_text("显示主窗口");
+                            let p = Arc::clone(&player);
+                            tauri::async_runtime::spawn(async move {
+                                let _ = p.set_spectrum_enabled(false).await;
+                            });
                         } else {
                             let _ = win.show();
                             let _ = win.unminimize();
@@ -579,9 +674,10 @@ pub fn init_tray(app: &AppHandle, state: &AppState) -> Result<TrayController, Ap
         prefer_translation,
         window_visible,
         current_lyric: Arc::new(Mutex::new(None)),
-        last_snapshot: Arc::new(Mutex::new(None)),
+        last_meta: Arc::new(Mutex::new(None)),
         last_position_secs: Arc::new(Mutex::new(0.0)),
         last_bar_title: Arc::new(Mutex::new(String::new())),
+        last_menu_cache: Arc::new(Mutex::new(TrayMenuCache::default())),
     })
 }
 
@@ -656,6 +752,8 @@ mod tests {
         };
 
         assert_eq!(find_active_lyric_line(&lyric, 5.0, false), None);
+        assert_eq!(find_active_lyric_line(&lyric, f64::NAN, false), None);
+        assert_eq!(find_active_lyric_line(&lyric, 9.86, false), Some("Hello world"));
         assert_eq!(find_active_lyric_line(&lyric, 10.0, false), Some("Hello world"));
         assert_eq!(find_active_lyric_line(&lyric, 10.0, true), Some("你好世界"));
         assert_eq!(

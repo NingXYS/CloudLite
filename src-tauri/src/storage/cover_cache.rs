@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -17,6 +17,7 @@ use crate::storage::cache_dir;
 
 const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024; // 2 MB
 const MAX_CONCURRENT_FETCHES: usize = 6;
+const MAX_PROXY_CONNECTIONS: usize = 64;
 const PRUNE_EVERY_N_WRITES: usize = 80;
 const MAX_CACHE_FILES: usize = 2500;
 const MAX_CACHE_BYTES: u64 = 160 * 1024 * 1024; // 160 MB
@@ -31,9 +32,12 @@ pub struct CachedCover {
 type InflightResult = Result<Arc<CachedCover>, String>;
 
 static FETCH_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static PROXY_CONN_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static INFLIGHT_MAP: OnceLock<Mutex<HashMap<String, broadcast::Sender<InflightResult>>>> =
     OnceLock::new();
 static WRITE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+static PRUNE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static LOCAL_PROXY_BASE: OnceLock<String> = OnceLock::new();
 static LOCAL_AUDIO_PROXY_BASE: OnceLock<String> = OnceLock::new();
 
@@ -89,13 +93,21 @@ pub fn start_local_cover_server() -> Option<String> {
         };
         info!("本地封面磁盘缓存服务已启动: http://127.0.0.1:{}", addr.port());
 
+        let conn_sem = Arc::clone(
+            PROXY_CONN_SEMAPHORE.get_or_init(|| Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS))),
+        );
         loop {
+            let Ok(permit) = conn_sem.clone().acquire_owned().await else {
+                break;
+            };
             let Ok((stream, _)) = listener.accept().await else {
+                drop(permit);
                 continue;
             };
             let _ = stream.set_nodelay(true);
             let tok = Arc::clone(&expected_token);
             tokio::spawn(async move {
+                let _permit = permit;
                 handle_proxy_connection(stream, &tok).await;
             });
         }
@@ -216,31 +228,64 @@ async fn handle_proxy_connection(mut stream: tokio::net::TcpStream, expected_tok
     }
 }
 
+fn is_forbidden_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+}
+
+fn is_forbidden_ipv6(v6: Ipv6Addr) -> bool {
+    let seg0 = v6.segments()[0];
+    let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+    let is_unicast_link_local = (seg0 & 0xffc0) == 0xfe80;
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || is_unique_local
+        || is_unicast_link_local
+        || v6.to_ipv4_mapped().is_some_and(is_forbidden_ipv4)
+}
+
 fn is_allowed_audio_url(raw_url: &str) -> Result<reqwest::Url, AppError> {
     let parsed = reqwest::Url::parse(raw_url.trim())
         .map_err(|_| AppError::InvalidInput("无效的音频流 URL".to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(AppError::InvalidInput("不支持的音频流协议".to_string()));
     }
-    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let raw_host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&raw_host);
     if host.is_empty() || host == "localhost" || host.ends_with(".local") {
         return Err(AppError::InvalidInput("不允许的音频流目标".to_string()));
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
         let forbidden = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-            }
-            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+            IpAddr::V4(v4) => is_forbidden_ipv4(v4),
+            IpAddr::V6(v6) => is_forbidden_ipv6(v6),
         };
         if forbidden {
             return Err(AppError::InvalidInput("不允许的音频流目标".to_string()));
         }
     }
     Ok(parsed)
+}
+
+/// 当本地 GStreamer 客户端主动断开连接时返回，用于在切歌/seek 时立即中断上游慢请求或读取阻塞。
+async fn wait_client_closed(stream: &tokio::net::TcpStream) {
+    let mut buf = [0u8; 1];
+    loop {
+        match stream.peek(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                // 客户端未关闭且缓冲区有残留可读数据时避免忙等
+                std::future::pending::<()>().await;
+            }
+        }
+    }
 }
 
 async fn handle_audio_proxy_stream(
@@ -294,7 +339,14 @@ async fn handle_audio_proxy_stream(
                     req = req.header(reqwest::header::RANGE, range);
                 }
 
-                match req.send().await {
+                let send_res = tokio::select! {
+                    biased;
+                    _ = wait_client_closed(&stream) => {
+                        return;
+                    }
+                    res = req.send() => res,
+                };
+                match send_res {
                     Ok(resp) => {
                         if resp.status().is_success() {
                             upstream_resp = Some(resp);
@@ -311,6 +363,9 @@ async fn handle_audio_proxy_stream(
                         if fallback_error_resp.is_none() {
                             fallback_error_resp = Some(resp);
                         }
+                        if matches!(status.as_u16(), 404 | 410) {
+                            break 'outer;
+                        }
                         break;
                     }
                     Err(e) => {
@@ -319,7 +374,11 @@ async fn handle_audio_proxy_stream(
                             net::invalidate_proxy_probe().await;
                             net::reset_client(ClientRole::AudioStream, kind).await;
                             if try_idx + 1 < max_tries {
-                                tokio::time::sleep(Duration::from_millis(120)).await;
+                                tokio::select! {
+                                    biased;
+                                    _ = wait_client_closed(&stream) => return,
+                                    _ = tokio::time::sleep(Duration::from_millis(120)) => {}
+                                }
                                 continue;
                             }
                         }
@@ -383,10 +442,17 @@ async fn handle_audio_proxy_stream(
 
     if method == "GET" {
         loop {
-            match resp.chunk().await {
+            let chunk_res = tokio::select! {
+                biased;
+                _ = wait_client_closed(&stream) => {
+                    // GStreamer 主动取消/切歌/seek 关闭连接，立即中止上游读取
+                    break;
+                }
+                res = resp.chunk() => res,
+            };
+            match chunk_res {
                 Ok(Some(chunk)) => {
                     if stream.write_all(&chunk).await.is_err() {
-                        // GStreamer 主动取消/切歌/seek 关闭连接，静默退出
                         break;
                     }
                 }
@@ -471,6 +537,38 @@ fn cache_path_for_key(key: &str) -> PathBuf {
     covers_dir().join(format!("{key}.bin"))
 }
 
+enum InflightSlot {
+    Leader(InflightGuard),
+    Follower(broadcast::Receiver<InflightResult>),
+}
+
+struct InflightGuard {
+    key: String,
+    tx: broadcast::Sender<InflightResult>,
+    completed: bool,
+}
+
+impl InflightGuard {
+    fn finish(mut self, result: InflightResult) {
+        self.completed = true;
+        if let Ok(mut map) = inflight_map().lock() {
+            map.remove(&self.key);
+        }
+        let _ = self.tx.send(result);
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut map) = inflight_map().lock() {
+                map.remove(&self.key);
+            }
+            let _ = self.tx.send(Err("封面下载任务已取消".to_string()));
+        }
+    }
+}
+
 /// 优先从本地磁盘缓存毫秒级读取封面；未命中时通过共享 HTTP/2 连接池与并发去重拉取并落盘。
 pub async fn fetch_or_load(raw_url: &str) -> Result<Arc<CachedCover>, AppError> {
     let parsed = validate_and_normalize_url(raw_url)?;
@@ -488,43 +586,42 @@ pub async fn fetch_or_load(raw_url: &str) -> Result<Arc<CachedCover>, AppError> 
         let _ = tokio::fs::remove_file(&path).await;
     }
 
-    // 2. 并发请求去重：若同一封面正在下载，直接订阅其结果
-    let (tx_opt, mut rx_opt) = {
+    // 2. 并发请求去重：若同一封面正在下载，直接订阅其结果；Leader 持有 RAII Guard 防止取消泄漏
+    let slot = {
         let mut map = inflight_map()
             .lock()
             .map_err(|_| AppError::Protocol("封面缓存锁异常".to_string()))?;
         if let Some(existing_tx) = map.get(&key) {
-            (None, Some(existing_tx.subscribe()))
+            InflightSlot::Follower(existing_tx.subscribe())
         } else {
             let (tx, _) = broadcast::channel(8);
             map.insert(key.clone(), tx.clone());
-            (Some(tx), None)
+            InflightSlot::Leader(InflightGuard {
+                key: key.clone(),
+                tx,
+                completed: false,
+            })
         }
     };
 
-    if let Some(ref mut rx) = rx_opt {
-        return match rx.recv().await {
+    match slot {
+        InflightSlot::Follower(mut rx) => match rx.recv().await {
             Ok(Ok(cover)) => Ok(cover),
             Ok(Err(msg)) => Err(AppError::Protocol(msg)),
             Err(_) => Err(AppError::Protocol("等待封面并发下载结果失败".to_string())),
-        };
-    }
-
-    let tx = tx_opt.expect("inflight sender must exist");
-    let fetch_res = download_and_cache(parsed, &key, &path).await;
-
-    if let Ok(mut map) = inflight_map().lock() {
-        map.remove(&key);
-    }
-
-    match fetch_res {
-        Ok(cover) => {
-            let _ = tx.send(Ok(Arc::clone(&cover)));
-            Ok(cover)
-        }
-        Err(err) => {
-            let _ = tx.send(Err(err.to_string()));
-            Err(err)
+        },
+        InflightSlot::Leader(guard) => {
+            let fetch_res = download_and_cache(parsed, &key, &path).await;
+            match fetch_res {
+                Ok(cover) => {
+                    guard.finish(Ok(Arc::clone(&cover)));
+                    Ok(cover)
+                }
+                Err(err) => {
+                    guard.finish(Err(err.to_string()));
+                    Err(err)
+                }
+            }
         }
     }
 }
@@ -532,7 +629,7 @@ pub async fn fetch_or_load(raw_url: &str) -> Result<Arc<CachedCover>, AppError> 
 async fn download_and_cache(
     parsed: reqwest::Url,
     key: &str,
-    path: &PathBuf,
+    path: &Path,
 ) -> Result<Arc<CachedCover>, AppError> {
     let sem = fetch_semaphore();
     let _permit = sem
@@ -561,8 +658,9 @@ async fn download_and_cache(
     for (idx, url) in candidates.into_iter().enumerate() {
         match fetch_once(url).await {
             Ok(cover) => {
-                persist_cover_async(key.to_string(), path.clone(), cover.bytes.clone());
-                return Ok(Arc::new(cover));
+                let cover = Arc::new(cover);
+                persist_cover_async(key.to_string(), path.to_path_buf(), Arc::clone(&cover));
+                return Ok(cover);
             }
             Err(e) => {
                 last_err = e.to_string();
@@ -608,10 +706,17 @@ async fn fetch_once(url: reqwest::Url) -> Result<CachedCover, AppError> {
         }
     }
 
-    let resp = resp_opt.ok_or_else(|| AppError::Protocol(format!("网络请求失败: {last_err}")))?;
+    let mut resp =
+        resp_opt.ok_or_else(|| AppError::Protocol(format!("网络请求失败: {last_err}")))?;
 
     if !resp.status().is_success() {
         return Err(AppError::Protocol(format!("状态码异常: {}", resp.status())));
+    }
+
+    if let Some(len) = resp.content_length() {
+        if len == 0 || len > MAX_IMAGE_BYTES as u64 {
+            return Err(AppError::InvalidInput("封面体积超出允许范围".to_string()));
+        }
     }
 
     let header_mime = resp
@@ -620,17 +725,27 @@ async fn fetch_once(url: reqwest::Url) -> Result<CachedCover, AppError> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
 
-    let bytes = resp
-        .bytes()
+    let initial_cap = resp
+        .content_length()
+        .map(|n| (n as usize).min(MAX_IMAGE_BYTES))
+        .unwrap_or(16 * 1024);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
         .await
         .map_err(|e| AppError::Protocol(format!("读取响应失败: {e}")))?
-        .to_vec();
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
+            return Err(AppError::InvalidInput("封面体积超出允许范围".to_string()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+    if bytes.is_empty() {
         return Err(AppError::InvalidInput("封面体积超出允许范围".to_string()));
     }
 
-    let mime = detect_mime(&bytes).or_else(|| match header_mime.as_deref() {
+    let mime = detect_mime(&bytes).or(match header_mime.as_deref() {
         Some("image/jpeg") | Some("image/jpg") => Some("image/jpeg"),
         Some("image/png") => Some("image/png"),
         Some("image/webp") => Some("image/webp"),
@@ -645,22 +760,33 @@ async fn fetch_once(url: reqwest::Url) -> Result<CachedCover, AppError> {
     Ok(CachedCover { bytes, mime })
 }
 
-fn persist_cover_async(key: String, path: PathBuf, bytes: Vec<u8>) {
+fn persist_cover_async(key: String, path: PathBuf, cover: Arc<CachedCover>) {
     tokio::spawn(async move {
         let dir = covers_dir();
         if tokio::fs::create_dir_all(&dir).await.is_err() {
             return;
         }
-        let tmp_path = dir.join(format!("{key}.{}.tmp", std::process::id()));
-        if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
-            let _ = tokio::fs::rename(&tmp_path, &path).await;
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = dir.join(format!("{key}.{}.{seq}.tmp", std::process::id()));
+        if tokio::fs::write(&tmp_path, &cover.bytes).await.is_ok() {
+            if tokio::fs::rename(&tmp_path, &path).await.is_err() {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+            }
         } else {
             let _ = tokio::fs::remove_file(&tmp_path).await;
         }
 
         let count = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
-        if count % PRUNE_EVERY_N_WRITES == 0 {
-            let _ = tokio::task::spawn_blocking(prune_cover_cache_blocking).await;
+        if count.is_multiple_of(PRUNE_EVERY_N_WRITES)
+            && PRUNE_IN_PROGRESS
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        {
+            let _ = tokio::task::spawn_blocking(|| {
+                prune_cover_cache_blocking();
+                PRUNE_IN_PROGRESS.store(false, Ordering::SeqCst);
+            })
+            .await;
         }
     });
 }
@@ -671,12 +797,27 @@ fn prune_cover_cache_blocking() {
         return;
     };
 
+    let now = SystemTime::now();
     let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut total_bytes: u64 = 0;
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("bin") {
+        let ext = path.extension().and_then(|e| e.to_str());
+        if ext == Some("tmp") {
+            if let Ok(meta) = entry.metadata() {
+                let is_stale = meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| now.duration_since(m).ok())
+                    .is_some_and(|age| age > Duration::from_secs(300));
+                if is_stale {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            continue;
+        }
+        if ext != Some("bin") {
             continue;
         }
         if let Ok(meta) = entry.metadata() {
@@ -740,6 +881,27 @@ mod tests {
         assert!(is_allowed_audio_url("http://127.0.0.1:8080/secret").is_err());
         assert!(is_allowed_audio_url("http://localhost:1420/").is_err());
         assert!(is_allowed_audio_url("http://192.168.1.1/test.mp3").is_err());
+        assert!(is_allowed_audio_url("http://[::1]:8080/secret").is_err());
+        assert!(is_allowed_audio_url("http://[::ffff:127.0.0.1]/secret").is_err());
+        assert!(is_allowed_audio_url("http://[fd00::1]/secret").is_err());
+        assert!(is_allowed_audio_url("http://[fe80::1]/secret").is_err());
         assert!(is_allowed_audio_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn test_inflight_guard_drop_cleans_map() {
+        let key = "test_drop_key_unique".to_string();
+        let (tx, mut rx) = broadcast::channel(4);
+        {
+            inflight_map().lock().unwrap().insert(key.clone(), tx.clone());
+            let _guard = InflightGuard {
+                key: key.clone(),
+                tx,
+                completed: false,
+            };
+            assert!(inflight_map().lock().unwrap().contains_key(&key));
+        }
+        assert!(!inflight_map().lock().unwrap().contains_key(&key));
+        assert!(rx.try_recv().is_ok_and(|res| res.is_err()));
     }
 }

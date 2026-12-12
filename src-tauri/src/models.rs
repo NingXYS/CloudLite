@@ -152,23 +152,18 @@ pub struct AlbumDetail {
     pub tracks: Vec<Track>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QualityLevel {
     Standard,
     Higher,
     Exhigh,
+    #[default]
     Lossless,
     Hires,
     Jyeffect,
     Sky,
     Jymaster,
-}
-
-impl Default for QualityLevel {
-    fn default() -> Self {
-        Self::Lossless
-    }
 }
 
 impl QualityLevel {
@@ -248,18 +243,13 @@ pub struct ActualQualityInfo {
     pub is_trial: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayMode {
+    #[default]
     Sequence,
     RepeatOne,
     Shuffle,
-}
-
-impl Default for PlayMode {
-    fn default() -> Self {
-        Self::Sequence
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

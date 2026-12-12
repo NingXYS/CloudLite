@@ -121,10 +121,8 @@ fn find_closest(list: &[(f64, String)], target: f64, tolerance_secs: f64) -> Opt
     let mut best: Option<(f64, &str)> = None;
     for (t, text) in list {
         let diff = (t - target).abs();
-        if diff <= tolerance_secs {
-            if best.is_none_or(|(b_diff, _)| diff < b_diff) {
-                best = Some((diff, text.as_str()));
-            }
+        if diff <= tolerance_secs && best.is_none_or(|(b_diff, _)| diff < b_diff) {
+            best = Some((diff, text.as_str()));
         }
     }
     best.map(|(_, s)| s.to_string())
@@ -152,6 +150,9 @@ fn parse_yrc(raw: &str) -> Vec<(f64, f64, String, Vec<LyricWord>)> {
         ) else {
             continue;
         };
+        if !line_start_ms.is_finite() || !line_dur_ms.is_finite() || line_start_ms < 0.0 {
+            continue;
+        }
 
         let body = &trimmed[header_end + 1..];
         let words = parse_yrc_words(body);
@@ -222,6 +223,9 @@ fn parse_yrc_word_header(inner: &str) -> Option<(f64, f64)> {
     let mut parts = inner.split(',');
     let start_ms: f64 = parts.next()?.trim().parse().ok()?;
     let dur_ms: f64 = parts.next()?.trim().parse().ok()?;
+    if !start_ms.is_finite() || !dur_ms.is_finite() || start_ms < 0.0 {
+        return None;
+    }
     // 允许 2 段 (start,dur) 或 3 段 (start,dur,0)，多余或非数字段视为普通正文括号
     if let Some(third) = parts.next() {
         third.trim().parse::<i64>().ok()?;
@@ -277,7 +281,11 @@ fn parse_timestamp(tag: &str) -> Option<f64> {
     let mins: f64 = min_str.trim().parse().ok()?;
     let sec_normalized = sec_part.replace(':', ".");
     let secs: f64 = sec_normalized.trim().parse().ok()?;
-    Some(mins * 60.0 + secs)
+    if !mins.is_finite() || !secs.is_finite() || mins < 0.0 || secs < 0.0 {
+        return None;
+    }
+    let total = mins * 60.0 + secs;
+    total.is_finite().then_some(total)
 }
 
 #[cfg(test)]
@@ -346,5 +354,18 @@ mod tests {
         let data = parse_lrc_bundle(200, "", None, None, true);
         assert!(data.instrumental);
         assert!(data.lines.is_empty());
+    }
+
+    #[test]
+    fn test_rejects_non_finite_timestamps() {
+        let lrc = "[NaN:00]bad1\n[00:inf]bad2\n[00:10.00]good\n";
+        let data = parse_lrc_bundle(500, lrc, None, None, false);
+        assert_eq!(data.lines.len(), 1);
+        assert_eq!(data.lines[0].text, "good");
+
+        let yrc = "[NaN,1000](NaN,500,0)bad\n[1000,1000](1000,500,0)ok\n";
+        let ydata = parse_lyric_bundle(501, "", None, None, Some(yrc), None, None, false);
+        assert_eq!(ydata.lines.len(), 1);
+        assert_eq!(ydata.lines[0].text, "ok");
     }
 }

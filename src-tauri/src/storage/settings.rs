@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,8 @@ use crate::error::AppError;
 use crate::models::{PlayMode, QualityLevel};
 use crate::storage::config_dir;
 
-static SETTINGS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SETTINGS_STATE: OnceLock<Mutex<Option<AppSettings>>> = OnceLock::new();
+static SETTINGS_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 fn default_true() -> bool {
     true
@@ -66,7 +68,7 @@ fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
 
-pub fn load_settings() -> AppSettings {
+fn load_settings_from_disk() -> AppSettings {
     let path = settings_path();
     if !path.exists() {
         return AppSettings::default();
@@ -83,24 +85,42 @@ pub fn load_settings() -> AppSettings {
     }
 }
 
+pub fn load_settings() -> AppSettings {
+    let lock = SETTINGS_STATE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref cached) = *guard {
+        return cached.clone();
+    }
+    let loaded = load_settings_from_disk();
+    *guard = Some(loaded.clone());
+    loaded
+}
+
 pub fn save_settings(settings: &AppSettings) -> Result<(), AppError> {
     let dir = config_dir();
     fs::create_dir_all(&dir)
         .map_err(|e| AppError::Storage(format!("创建配置目录失败: {e}")))?;
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| AppError::Storage(format!("序列化配置失败: {e}")))?;
-    fs::write(settings_path(), json)
-        .map_err(|e| AppError::Storage(format!("写入 settings.json 失败: {e}")))?;
+    let seq = SETTINGS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".settings.{}.{seq}.tmp", std::process::id()));
+    fs::write(&tmp_path, json)
+        .map_err(|e| AppError::Storage(format!("写入临时 settings.json 失败: {e}")))?;
+    if let Err(e) = fs::rename(&tmp_path, settings_path()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::Storage(format!("原子更新 settings.json 失败: {e}")));
+    }
     Ok(())
 }
 
 pub fn update_settings<F: FnOnce(&mut AppSettings)>(f: F) -> Result<AppSettings, AppError> {
-    let lock = SETTINGS_LOCK.get_or_init(|| Mutex::new(()));
-    let _guard = lock
+    let lock = SETTINGS_STATE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock
         .lock()
         .map_err(|e| AppError::Storage(format!("获取配置锁失败: {e}")))?;
-    let mut current = load_settings();
+    let mut current = guard.clone().unwrap_or_else(load_settings_from_disk);
     f(&mut current);
     save_settings(&current)?;
+    *guard = Some(current.clone());
     Ok(current)
 }

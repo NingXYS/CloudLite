@@ -26,7 +26,7 @@ impl PlayQueue {
 
     pub fn insert_next_and_select(&mut self, track: Track) -> usize {
         let insert_idx = match self.current_index {
-            Some(idx) if idx + 1 <= self.items.len() => idx + 1,
+            Some(idx) if idx < self.items.len() => idx + 1,
             _ => self.items.len(),
         };
         self.items.insert(insert_idx, track);
@@ -36,7 +36,7 @@ impl PlayQueue {
 
     pub fn enqueue_next(&mut self, track: Track) {
         let insert_idx = match self.current_index {
-            Some(idx) if idx + 1 <= self.items.len() => idx + 1,
+            Some(idx) if idx < self.items.len() => idx + 1,
             _ => self.items.len(),
         };
         self.items.insert(insert_idx, track);
@@ -89,11 +89,8 @@ impl PlayQueue {
                     Some(0)
                 } else {
                     let mut rng = rand::thread_rng();
-                    let mut next = rng.gen_range(0..len);
-                    while next == cur {
-                        next = rng.gen_range(0..len);
-                    }
-                    Some(next)
+                    let r = rng.gen_range(0..len - 1);
+                    Some(if r >= cur { r + 1 } else { r })
                 }
             }
         }

@@ -7,12 +7,12 @@ pub mod protocol;
 pub mod storage;
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
-use tokio::sync::RwLock;
+use tokio::sync::{broadcast, mpsc, RwLock};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -37,7 +37,7 @@ use crate::commands::player::{
     player_remove_queue_item, player_seek, player_set_play_mode, player_set_quality,
     player_set_spectrum_enabled, player_set_volume, player_toggle_pause,
 };
-use crate::models::PlaybackStatus;
+use crate::models::{LyricData, PlaybackStatus, PlayerSnapshot};
 use crate::platform::tray::init_tray;
 use crate::player::controller::{PlayerBroadcastEvent, PlayerController};
 use crate::protocol::endpoints::NeteaseProtocol;
@@ -64,6 +64,7 @@ pub fn run() {
             player: Arc::clone(&player),
             current_user: Arc::new(RwLock::new(None)),
             liked_ids: Arc::new(RwLock::new(HashSet::new())),
+            auth_epoch: Arc::new(AtomicU64::new(0)),
             close_to_tray: Arc::new(AtomicBool::new(settings.close_to_tray)),
             is_quitting: Arc::new(AtomicBool::new(false)),
             tray: Arc::new(Mutex::new(None)),
@@ -91,6 +92,28 @@ pub fn run() {
             let tray_slot = Arc::clone(&state.tray);
             let protocol_for_lyric = Arc::clone(&state.protocol);
             let player_for_lyric = Arc::clone(&state.player);
+
+            enum TrayCmd {
+                Refresh(Box<PlayerSnapshot>, bool),
+                Progress(f64),
+                SetLyric(LyricData),
+            }
+            let (tray_tx, mut tray_rx) = mpsc::channel::<TrayCmd>(64);
+            let tray_slot_worker = Arc::clone(&tray_slot);
+            tauri::async_runtime::spawn(async move {
+                while let Some(cmd) = tray_rx.recv().await {
+                    let ctrl_opt = tray_slot_worker.lock().ok().and_then(|g| g.clone());
+                    let Some(ctrl) = ctrl_opt else {
+                        continue;
+                    };
+                    let _ = tokio::task::spawn_blocking(move || match cmd {
+                        TrayCmd::Refresh(snap, is_liked) => ctrl.refresh(&snap, is_liked),
+                        TrayCmd::Progress(pos) => ctrl.update_progress(pos),
+                        TrayCmd::SetLyric(lyric) => ctrl.set_lyric(Some(lyric)),
+                    })
+                    .await;
+                }
+            });
 
             tauri::async_runtime::spawn(async move {
                 struct CloudPlaySession {
@@ -131,24 +154,44 @@ pub fn run() {
                 let mut last_recorded_song_id: Option<u64> = None;
                 let mut active_session: Option<CloudPlaySession> = None;
 
-                while let Ok(evt) = rx.recv().await {
+                loop {
+                    let evt = match rx.recv().await {
+                        Ok(evt) => evt,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            warn!("播放器事件广播通道滞后，已跳过 {skipped} 条事件");
+                            continue;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
                     match evt {
                         PlayerBroadcastEvent::StateChanged(snap) => {
-                            let liked = liked_ids.read().await.clone();
-                            if let Ok(guard) = tray_slot.lock() {
-                                if let Some(ctrl) = guard.as_ref() {
-                                    ctrl.refresh(&snap, &liked);
-                                }
-                            }
+                            let snap = *snap;
+                            // 优先立即广播给前端 UI，绝不让托盘 GTK/D-Bus 同步调用阻塞播放状态推送
+                            let _ = handle.emit("player:state-changed", &snap);
+
+                            let is_liked = match snap.current_track.as_ref() {
+                                Some(t) => liked_ids.read().await.contains(&t.id),
+                                None => false,
+                            };
+                            let _ = tray_tx.try_send(TrayCmd::Refresh(Box::new(snap.clone()), is_liked));
 
                             match snap.current_track.as_ref() {
                                 Some(track) => {
                                     let song_id = track.id;
                                     let is_playing = snap.status == PlaybackStatus::Playing;
                                     if is_playing && last_recorded_song_id != Some(song_id) {
+                                        let current_uid = current_user_for_recent
+                                            .read()
+                                            .await
+                                            .as_ref()
+                                            .map(|u| u.uid);
+
                                         // 切歌时将上一首尚未上报且有效播放 >= 5s 的曲目补报至云端
                                         if let Some(prev) = active_session.take() {
-                                            if !prev.play_reported && prev.accumulated_secs >= 5.0 {
+                                            if current_uid.is_some()
+                                                && !prev.play_reported
+                                                && prev.accumulated_secs >= 5.0
+                                            {
                                                 let played = prev
                                                     .accumulated_secs
                                                     .max(prev.last_position_secs)
@@ -180,12 +223,7 @@ pub fn run() {
                                             play_reported: false,
                                         });
 
-                                        if let Some(uid) = current_user_for_recent
-                                            .read()
-                                            .await
-                                            .as_ref()
-                                            .map(|u| u.uid)
-                                        {
+                                        if let Some(uid) = current_uid {
                                             let track_clone = track.clone();
                                             let app_for_recent = handle.clone();
                                             tauri::async_runtime::spawn(async move {
@@ -226,35 +264,46 @@ pub fn run() {
                                     }
                                     if last_fetched_song_id != Some(song_id) {
                                         last_fetched_song_id = Some(song_id);
-                                        if let Some(cached) = load_lyric_cache(song_id) {
-                                            if let Ok(guard) = tray_slot.lock() {
-                                                if let Some(ctrl) = guard.as_ref() {
-                                                    ctrl.set_lyric(Some(cached));
+                                        let proto = Arc::clone(&protocol_for_lyric);
+                                        let p_ctrl = Arc::clone(&player_for_lyric);
+                                        let tray_tx_lyric = tray_tx.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let cached = tokio::task::spawn_blocking(move || {
+                                                load_lyric_cache(song_id)
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten();
+                                            let lyric_opt = if let Some(c) = cached {
+                                                Some(c)
+                                            } else if let Ok(lyric) =
+                                                proto.get_song_lyric(song_id).await
+                                            {
+                                                let lyric_for_save = lyric.clone();
+                                                let _ = tokio::task::spawn_blocking(move || {
+                                                    save_lyric_cache(&lyric_for_save);
+                                                })
+                                                .await;
+                                                Some(lyric)
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(lyric) = lyric_opt {
+                                                let cur_id = p_ctrl.current_track_id().await;
+                                                if cur_id == Some(song_id) {
+                                                    let _ = tray_tx_lyric
+                                                        .try_send(TrayCmd::SetLyric(lyric));
                                                 }
                                             }
-                                        } else {
-                                            let proto = Arc::clone(&protocol_for_lyric);
-                                            let p_ctrl = Arc::clone(&player_for_lyric);
-                                            let tray_ref = Arc::clone(&tray_slot);
-                                            tauri::async_runtime::spawn(async move {
-                                                if let Ok(lyric) = proto.get_song_lyric(song_id).await {
-                                                    save_lyric_cache(&lyric);
-                                                    let cur_id = p_ctrl.current_track_id().await;
-                                                    if cur_id == Some(song_id) {
-                                                        if let Ok(guard) = tray_ref.lock() {
-                                                            if let Some(ctrl) = guard.as_ref() {
-                                                                ctrl.set_lyric(Some(lyric));
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                        }
+                                        });
                                     }
                                 }
                                 None => {
                                     if let Some(prev) = active_session.take() {
-                                        if !prev.play_reported && prev.accumulated_secs >= 5.0 {
+                                        if !prev.play_reported
+                                            && prev.accumulated_secs >= 5.0
+                                            && current_user_for_recent.read().await.is_some()
+                                        {
                                             let played = prev
                                                 .accumulated_secs
                                                 .max(prev.last_position_secs)
@@ -272,15 +321,10 @@ pub fn run() {
                                     last_recorded_song_id = None;
                                 }
                             }
-
-                            let _ = handle.emit("player:state-changed", snap);
                         }
                         PlayerBroadcastEvent::Progress(prog) => {
-                            if let Ok(guard) = tray_slot.lock() {
-                                if let Some(ctrl) = guard.as_ref() {
-                                    ctrl.update_progress(prog.position_secs);
-                                }
-                            }
+                            let _ = handle.emit("player:progress", &prog);
+                            let _ = tray_tx.try_send(TrayCmd::Progress(prog.position_secs));
 
                             if let Some(ref mut sess) = active_session {
                                 if prog.duration_secs > 1.0 {
@@ -325,8 +369,6 @@ pub fn run() {
                                     }
                                 }
                             }
-
-                            let _ = handle.emit("player:progress", prog);
                         }
                         PlayerBroadcastEvent::Notice(notice) => {
                             let _ = handle.emit("player:notice", notice);
@@ -351,11 +393,14 @@ pub fn run() {
                 {
                     api.prevent_close();
                     let _ = window.hide();
-                    if let Ok(guard) = state.tray.lock() {
-                        if let Some(ctrl) = guard.as_ref() {
-                            ctrl.set_window_visible(false);
-                        }
+                    let ctrl_opt = state.tray.lock().ok().and_then(|g| g.clone());
+                    if let Some(ctrl) = ctrl_opt {
+                        ctrl.set_window_visible(false);
                     }
+                    let p = Arc::clone(&state.player);
+                    tauri::async_runtime::spawn(async move {
+                        let _ = p.set_spectrum_enabled(false).await;
+                    });
                 }
             }
         })

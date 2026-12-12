@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,15 +13,16 @@ use tracing::{debug, info, warn};
 use crate::error::AppError;
 use crate::player::backend::{AudioBackend, AudioBackendEvent};
 
-const RAW_SPECTRUM_BANDS: u32 = 512;
-const OUTPUT_SPECTRUM_BARS: usize = 64;
+const RAW_SPECTRUM_BANDS: u32 = 1024;
+const OUTPUT_SPECTRUM_BARS: usize = 96;
 const SPECTRUM_THRESHOLD_DB: i32 = -96;
 const SPECTRUM_INTERVAL_NS: u64 = 25_000_000; // ~40 fps，兼顾鼓点瞬态响应与低 IPC 开销
 const DEFAULT_SAMPLE_RATE_HZ: u32 = 44_100;
 
 static GST_INIT: OnceLock<Result<(), String>> = OnceLock::new();
+static DEFAULT_GAUSS_KERNEL: OnceLock<Vec<f32>> = OnceLock::new();
 
-fn ensure_gst_init() -> Result<(), AppError> {
+pub(crate) fn ensure_gst_init() -> Result<(), AppError> {
     let res = GST_INIT.get_or_init(|| gst::init().map_err(|e| e.to_string()));
     match res {
         Ok(()) => Ok(()),
@@ -32,7 +33,9 @@ fn ensure_gst_init() -> Result<(), AppError> {
 pub struct GStreamerBackend {
     playbin: gst::Element,
     spectrum: Option<gst::Element>,
-    state_lock: std::sync::Mutex<()>,
+    spectrum_valve: Option<gst::Element>,
+    state_lock: Arc<std::sync::Mutex<()>>,
+    active_seq: Arc<AtomicU64>,
     user_paused: Arc<AtomicBool>,
     buffering_active: Arc<AtomicBool>,
     seeking: Arc<AtomicBool>,
@@ -48,6 +51,19 @@ pub struct GStreamerBackend {
 }
 
 impl GStreamerBackend {
+    fn apply_spectrum_gate(&self) {
+        let enabled = self.spectrum_enabled.load(Ordering::SeqCst)
+            && !self.shutdown_flag.load(Ordering::SeqCst);
+        let post_messages = enabled && !self.user_paused.load(Ordering::SeqCst);
+        // 仅在频谱停用时关闭 valve 丢弃旁路帧（零 FFT CPU）；暂停时管道本身无数据流动，保持 valve 导通以确保暂停期间 seek 的 flush/segment 事件正常冲刷
+        if let Some(ref valve) = self.spectrum_valve {
+            valve.set_property("drop", !enabled);
+        }
+        if let Some(ref spec) = self.spectrum {
+            spec.set_property("post-messages", post_messages);
+        }
+    }
+
     pub fn spawn() -> Result<(Self, mpsc::UnboundedReceiver<AudioBackendEvent>), AppError> {
         ensure_gst_init()?;
 
@@ -79,10 +95,15 @@ impl GStreamerBackend {
 
         let (evt_tx, evt_rx) = mpsc::unbounded_channel::<AudioBackendEvent>();
         let sample_rate_hz = Arc::new(AtomicU32::new(DEFAULT_SAMPLE_RATE_HZ));
+        let active_seq = Arc::new(AtomicU64::new(0));
 
-        // 构建音频输出链：audioconvert ! spectrum ! autoaudiosink
-        let (audio_bin, spectrum_opt) =
-            build_audio_sink_bin(evt_tx.clone(), Arc::clone(&sample_rate_hz))?;
+        // 构建音频输出链：audioconvert ! tee -> (queue ! autoaudiosink) + (valve(drop=true) ! queue(leaky) ! spectrum ! fakesink)
+        // 频谱停用或暂停时 valve 直接丢弃旁路帧，主播放链零 FFT CPU 开销
+        let (audio_bin, spectrum_opt, valve_opt) = build_audio_sink_bin(
+            evt_tx.clone(),
+            Arc::clone(&sample_rate_hz),
+            Arc::clone(&active_seq),
+        )?;
         playbin.set_property("audio-sink", &audio_bin);
 
         // 为网易云 HTTP/HTTPS 音频流自动注入 Referer 并优化读取块大小
@@ -124,6 +145,7 @@ impl GStreamerBackend {
             None
         });
 
+        let state_lock = Arc::new(std::sync::Mutex::new(()));
         let user_paused = Arc::new(AtomicBool::new(false));
         let buffering_active = Arc::new(AtomicBool::new(false));
         let seeking = Arc::new(AtomicBool::new(false));
@@ -160,41 +182,29 @@ impl GStreamerBackend {
             .bus()
             .ok_or_else(|| AppError::Player("无法获取 GStreamer 消息总线".to_string()))?;
 
-        let playbin_for_thread = playbin.clone();
-        let user_paused_t = Arc::clone(&user_paused);
-        let buffering_t = Arc::clone(&buffering_active);
-        let seeking_t = Arc::clone(&seeking);
-        let seek_started_t = Arc::clone(&seek_started_at);
-        let ready_t = Arc::clone(&track_ready_emitted);
-        let dl_buf_t = Arc::clone(&download_buffer);
-        let dl_emitted_t = Arc::clone(&download_emitted);
-        let spectrum_en_t = Arc::clone(&spectrum_enabled);
-        let volume_gain_t = Arc::clone(&volume_gain_db_bits);
-        let volume_muted_t = Arc::clone(&volume_muted);
-        let sample_rate_t = Arc::clone(&sample_rate_hz);
-        let shutdown_t = Arc::clone(&shutdown_flag);
+        let ctx = BusLoopCtx {
+            playbin: playbin.clone(),
+            bus,
+            evt_tx,
+            state_lock: Arc::clone(&state_lock),
+            active_seq: Arc::clone(&active_seq),
+            user_paused: Arc::clone(&user_paused),
+            buffering_active: Arc::clone(&buffering_active),
+            seeking: Arc::clone(&seeking),
+            seek_started_at: Arc::clone(&seek_started_at),
+            track_ready_emitted: Arc::clone(&track_ready_emitted),
+            download_buffer: Arc::clone(&download_buffer),
+            download_emitted: Arc::clone(&download_emitted),
+            spectrum_enabled: Arc::clone(&spectrum_enabled),
+            volume_gain_db_bits: Arc::clone(&volume_gain_db_bits),
+            volume_muted: Arc::clone(&volume_muted),
+            sample_rate_hz: Arc::clone(&sample_rate_hz),
+            shutdown_flag: Arc::clone(&shutdown_flag),
+        };
 
         let handle = std::thread::Builder::new()
             .name("cloudlite-gst-bus".to_string())
-            .spawn(move || {
-                run_bus_loop(
-                    playbin_for_thread,
-                    bus,
-                    evt_tx,
-                    user_paused_t,
-                    buffering_t,
-                    seeking_t,
-                    seek_started_t,
-                    ready_t,
-                    dl_buf_t,
-                    dl_emitted_t,
-                    spectrum_en_t,
-                    volume_gain_t,
-                    volume_muted_t,
-                    sample_rate_t,
-                    shutdown_t,
-                );
-            })
+            .spawn(move || run_bus_loop(ctx))
             .map_err(|e| AppError::Player(format!("启动 GStreamer 事件线程失败: {e}")))?;
 
         info!("GStreamer 音频引擎已启动");
@@ -203,7 +213,9 @@ impl GStreamerBackend {
             Self {
                 playbin,
                 spectrum: spectrum_opt,
-                state_lock: std::sync::Mutex::new(()),
+                spectrum_valve: valve_opt,
+                state_lock,
+                active_seq,
                 user_paused,
                 buffering_active,
                 seeking,
@@ -225,7 +237,8 @@ impl GStreamerBackend {
 fn build_audio_sink_bin(
     evt_tx: mpsc::UnboundedSender<AudioBackendEvent>,
     sample_rate_hz: Arc<AtomicU32>,
-) -> Result<(gst::Bin, Option<gst::Element>), AppError> {
+    active_seq: Arc<AtomicU64>,
+) -> Result<(gst::Bin, Option<gst::Element>, Option<gst::Element>), AppError> {
     let bin = gst::Bin::with_name("cloudlite-audio-bin");
     let convert = gst::ElementFactory::make("audioconvert")
         .build()
@@ -247,7 +260,8 @@ fn build_audio_sink_bin(
                         if rate > 0 {
                             let r = rate as u32;
                             sample_rate_hz.store(r, Ordering::Relaxed);
-                            let _ = tx_caps.send(AudioBackendEvent::SampleRate(Some(r)));
+                            let seq = active_seq.load(Ordering::SeqCst);
+                            let _ = tx_caps.send(AudioBackendEvent::SampleRate(seq, Some(r)));
                         }
                     }
                 }
@@ -255,33 +269,74 @@ fn build_audio_sink_bin(
         });
     }
 
-    let spectrum = match gst::ElementFactory::make("spectrum")
-        .name("cloudlite-spectrum")
-        .property("bands", RAW_SPECTRUM_BANDS)
-        .property("threshold", SPECTRUM_THRESHOLD_DB)
-        .property("interval", SPECTRUM_INTERVAL_NS)
-        .property("post-messages", false)
-        .property("message-magnitude", true)
-        .build()
-    {
-        Ok(el) => Some(el),
-        Err(e) => {
-            warn!("未找到 GStreamer spectrum 插件，将跳过实时频谱分析: {e}");
-            None
+    // 优先使用 tee + valve 旁路频谱分析：关闭频谱或暂停时 valve(drop=true) 彻底零 FFT CPU 占用
+    let spec_branch = (|| -> Option<(gst::Element, gst::Element, gst::Element, gst::Element, gst::Element, gst::Element)> {
+        let tee = gst::ElementFactory::make("tee").name("cloudlite-audio-tee").build().ok()?;
+        let audio_q = gst::ElementFactory::make("queue")
+            .name("cloudlite-audio-queue")
+            .property("max-size-buffers", 8_u32)
+            .property("max-size-bytes", 0_u32)
+            .property("max-size-time", 0_u64)
+            .build()
+            .ok()?;
+        let valve = gst::ElementFactory::make("valve")
+            .name("cloudlite-spectrum-valve")
+            .property("drop", true)
+            .build()
+            .ok()?;
+        if valve.find_property("drop-mode").is_some() {
+            valve.set_property_from_str("drop-mode", "forward-sticky-events");
         }
-    };
+        let spec_q = gst::ElementFactory::make("queue")
+            .name("cloudlite-spectrum-queue")
+            .property("max-size-buffers", 16_u32)
+            .property("max-size-bytes", 0_u32)
+            .property("max-size-time", 0_u64)
+            .property_from_str("leaky", "downstream")
+            .build()
+            .ok()?;
+        let spectrum = gst::ElementFactory::make("spectrum")
+            .name("cloudlite-spectrum")
+            .property("bands", RAW_SPECTRUM_BANDS)
+            .property("threshold", SPECTRUM_THRESHOLD_DB)
+            .property("interval", SPECTRUM_INTERVAL_NS)
+            .property("post-messages", false)
+            .property("message-magnitude", true)
+            .build()
+            .ok()?;
+        // sync=true 使旁路频谱与主音频输出同频时钟对齐，既消除频谱抢跑 ~350ms，也防止 fakesink(sync=false) 拉偏 playbin.query_position()；
+        // async=false 确保 valve(drop=true) 时不阻塞 playbin preroll 与状态切换
+        let spec_sink = gst::ElementFactory::make("fakesink")
+            .name("cloudlite-spectrum-sink")
+            .property("sync", true)
+            .property("async", false)
+            .build()
+            .ok()?;
+        Some((tee, audio_q, valve, spec_q, spectrum, spec_sink))
+    })();
 
-    if let Some(ref spec) = spectrum {
-        bin.add_many([&convert, spec, &sink])
-            .map_err(|e| AppError::Player(format!("组装 GStreamer 音频链失败: {e}")))?;
-        gst::Element::link_many([&convert, spec, &sink])
-            .map_err(|e| AppError::Player(format!("连接 GStreamer 音频链失败: {e}")))?;
+    let (spectrum_opt, valve_opt) = if let Some((tee, audio_q, valve, spec_q, spectrum, spec_sink)) =
+        spec_branch
+    {
+        bin.add_many([
+            &convert, &tee, &audio_q, &sink, &valve, &spec_q, &spectrum, &spec_sink,
+        ])
+        .map_err(|e| AppError::Player(format!("组装 GStreamer 音频链失败: {e}")))?;
+        gst::Element::link_many([&convert, &tee])
+            .map_err(|e| AppError::Player(format!("连接 audioconvert -> tee 失败: {e}")))?;
+        gst::Element::link_many([&tee, &audio_q, &sink])
+            .map_err(|e| AppError::Player(format!("连接主音频输出分支失败: {e}")))?;
+        gst::Element::link_many([&tee, &valve, &spec_q, &spectrum, &spec_sink])
+            .map_err(|e| AppError::Player(format!("连接旁路频谱分支失败: {e}")))?;
+        (Some(spectrum), Some(valve))
     } else {
+        warn!("未找到 GStreamer spectrum/valve 插件，将跳过实时频谱分析");
         bin.add_many([&convert, &sink])
             .map_err(|e| AppError::Player(format!("组装 GStreamer 音频链失败: {e}")))?;
         gst::Element::link_many([&convert, &sink])
             .map_err(|e| AppError::Player(format!("连接 GStreamer 音频链失败: {e}")))?;
-    }
+        (None, None)
+    };
 
     let target_pad = convert
         .static_pad("sink")
@@ -291,14 +346,15 @@ fn build_audio_sink_bin(
     bin.add_pad(&ghost)
         .map_err(|e| AppError::Player(format!("挂载 GhostPad 失败: {e}")))?;
 
-    Ok((bin, spectrum))
+    Ok((bin, spectrum_opt, valve_opt))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_bus_loop(
+struct BusLoopCtx {
     playbin: gst::Element,
     bus: gst::Bus,
     evt_tx: mpsc::UnboundedSender<AudioBackendEvent>,
+    state_lock: Arc<std::sync::Mutex<()>>,
+    active_seq: Arc<AtomicU64>,
     user_paused: Arc<AtomicBool>,
     buffering_active: Arc<AtomicBool>,
     seeking: Arc<AtomicBool>,
@@ -311,75 +367,96 @@ fn run_bus_loop(
     volume_muted: Arc<AtomicBool>,
     sample_rate_hz: Arc<AtomicU32>,
     shutdown_flag: Arc<AtomicBool>,
-) {
+}
+
+fn run_bus_loop(ctx: BusLoopCtx) {
     let mut last_pos_poll = Instant::now();
     let mut last_dl_poll = Instant::now();
+    let mut last_emitted_pos: Option<(u64, f64)> = None;
 
-    while !shutdown_flag.load(Ordering::Relaxed) {
-        if let Some(msg) = bus.timed_pop(Some(gst::ClockTime::from_mseconds(30))) {
+    while !ctx.shutdown_flag.load(Ordering::Relaxed) {
+        let is_actively_playing =
+            ctx.track_ready_emitted.load(Ordering::Relaxed) && !ctx.user_paused.load(Ordering::Relaxed);
+        // 空闲或暂停时将轮询超时放宽至 250ms（CPU 唤醒频率直降 8 倍），播放中保持 30ms 低延迟
+        let pop_timeout_ms = if is_actively_playing { 30 } else { 250 };
+
+        if let Some(msg) = ctx
+            .bus
+            .timed_pop(Some(gst::ClockTime::from_mseconds(pop_timeout_ms)))
+        {
+            let cur_seq = ctx.active_seq.load(Ordering::SeqCst);
             use gst::MessageView;
             match msg.view() {
                 MessageView::AsyncDone(_) => {
-                    let was_seeking = seeking.swap(false, Ordering::SeqCst);
-                    if let Ok(mut guard) = seek_started_at.lock() {
+                    let was_seeking = ctx.seeking.swap(false, Ordering::SeqCst);
+                    if let Ok(mut guard) = ctx.seek_started_at.lock() {
                         *guard = None;
                     }
-                    if let Some(dur) = playbin.query_duration::<gst::ClockTime>() {
+                    if let Some(dur) = ctx.playbin.query_duration::<gst::ClockTime>() {
                         let secs = dur.nseconds() as f64 / 1_000_000_000.0;
                         if secs.is_finite() && secs > 0.0 {
-                            let _ = evt_tx.send(AudioBackendEvent::Duration(secs));
+                            let _ = ctx.evt_tx.send(AudioBackendEvent::Duration(cur_seq, secs));
                         }
                     }
-                    if !track_ready_emitted.swap(true, Ordering::SeqCst) {
-                        let _ = evt_tx.send(AudioBackendEvent::TrackReady);
+                    if !ctx.track_ready_emitted.swap(true, Ordering::SeqCst) {
+                        let _ = ctx.evt_tx.send(AudioBackendEvent::TrackReady(cur_seq));
                     }
                     if was_seeking {
-                        if let Some(pos) = playbin.query_position::<gst::ClockTime>() {
+                        if let Some(pos) = ctx.playbin.query_position::<gst::ClockTime>() {
                             let secs = pos.nseconds() as f64 / 1_000_000_000.0;
                             if secs.is_finite() && secs >= 0.0 {
-                                let _ = evt_tx.send(AudioBackendEvent::TimePos(secs));
+                                last_emitted_pos = Some((cur_seq, secs));
+                                let _ = ctx.evt_tx.send(AudioBackendEvent::TimePos(cur_seq, secs));
                             }
                         }
                     }
                 }
                 MessageView::DurationChanged(_) => {
-                    if let Some(dur) = playbin.query_duration::<gst::ClockTime>() {
+                    if let Some(dur) = ctx.playbin.query_duration::<gst::ClockTime>() {
                         let secs = dur.nseconds() as f64 / 1_000_000_000.0;
                         if secs.is_finite() && secs > 0.0 {
-                            let _ = evt_tx.send(AudioBackendEvent::Duration(secs));
+                            let _ = ctx.evt_tx.send(AudioBackendEvent::Duration(cur_seq, secs));
                         }
                     }
                 }
                 MessageView::Buffering(buf) => {
                     let pct = buf.percent();
+                    let _state_guard = ctx.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if ctx.shutdown_flag.load(Ordering::SeqCst)
+                        || ctx.active_seq.load(Ordering::SeqCst) != cur_seq
+                    {
+                        continue;
+                    }
                     if pct < 100 {
-                        if !buffering_active.swap(true, Ordering::SeqCst) {
-                            let _ = playbin.set_state(gst::State::Paused);
-                            let _ = evt_tx.send(AudioBackendEvent::Buffering(true));
+                        if !ctx.buffering_active.swap(true, Ordering::SeqCst) {
+                            let _ = ctx.playbin.set_state(gst::State::Paused);
+                            let _ = ctx.evt_tx.send(AudioBackendEvent::Buffering(cur_seq, true));
                         }
-                    } else if buffering_active.swap(false, Ordering::SeqCst) {
-                        let _ = evt_tx.send(AudioBackendEvent::Buffering(false));
-                        if !user_paused.load(Ordering::SeqCst) {
-                            let _ = playbin.set_state(gst::State::Playing);
+                    } else if ctx.buffering_active.swap(false, Ordering::SeqCst) {
+                        let _ = ctx.evt_tx.send(AudioBackendEvent::Buffering(cur_seq, false));
+                        if !ctx.user_paused.load(Ordering::SeqCst) {
+                            let _ = ctx.playbin.set_state(gst::State::Playing);
                         }
                     }
                 }
                 MessageView::StateChanged(sc) => {
-                    if sc.src().map(|s| s == &playbin).unwrap_or(false) {
+                    if sc.src().map(|s| s == &ctx.playbin).unwrap_or(false) {
                         match sc.current() {
                             gst::State::Playing => {
-                                if !user_paused.load(Ordering::SeqCst) {
-                                    let _ = evt_tx.send(AudioBackendEvent::Paused(false));
+                                if !ctx.user_paused.load(Ordering::SeqCst) {
+                                    let _ =
+                                        ctx.evt_tx.send(AudioBackendEvent::Paused(cur_seq, false));
                                 }
                             }
                             gst::State::Paused => {
                                 // 仅在用户主动暂停时才同步 Paused 状态；
                                 // seek 刷新或网络缓冲触发的内部短暂 Paused 不改变播放按钮图标
-                                if user_paused.load(Ordering::SeqCst)
-                                    && !buffering_active.load(Ordering::SeqCst)
-                                    && track_ready_emitted.load(Ordering::SeqCst)
+                                if ctx.user_paused.load(Ordering::SeqCst)
+                                    && !ctx.buffering_active.load(Ordering::SeqCst)
+                                    && ctx.track_ready_emitted.load(Ordering::SeqCst)
                                 {
-                                    let _ = evt_tx.send(AudioBackendEvent::Paused(true));
+                                    let _ =
+                                        ctx.evt_tx.send(AudioBackendEvent::Paused(cur_seq, true));
                                 }
                             }
                             _ => {}
@@ -387,7 +464,7 @@ fn run_bus_loop(
                     }
                 }
                 MessageView::Eos(_) => {
-                    let _ = evt_tx.send(AudioBackendEvent::EndOfStream);
+                    let _ = ctx.evt_tx.send(AudioBackendEvent::EndOfStream(cur_seq));
                 }
                 MessageView::Warning(warn_msg) => {
                     warn!(
@@ -403,33 +480,31 @@ fn run_bus_loop(
                         err.debug().unwrap_or_default()
                     );
                     warn!("GStreamer 播放错误: {msg_text}");
-                    let _ = evt_tx.send(AudioBackendEvent::StreamError(msg_text));
+                    let _ = ctx
+                        .evt_tx
+                        .send(AudioBackendEvent::StreamError(cur_seq, msg_text));
                 }
-                MessageView::Element(el) => {
-                    if spectrum_enabled.load(Ordering::Relaxed)
-                        && !user_paused.load(Ordering::Relaxed)
-                    {
-                        if let Some(structure) = el.structure() {
-                            if structure.name() == "spectrum" {
-                                if volume_muted.load(Ordering::Relaxed) {
-                                    let _ = evt_tx.send(AudioBackendEvent::Spectrum(vec![
-                                        0.0;
-                                        OUTPUT_SPECTRUM_BARS
-                                    ]));
-                                } else {
-                                    let comp_db = f32::from_bits(
-                                        volume_gain_db_bits.load(Ordering::Relaxed),
-                                    );
-                                    let raw_db = extract_spectrum_magnitudes(structure, comp_db);
-                                    if !raw_db.is_empty() {
-                                        let sr = sample_rate_hz.load(Ordering::Relaxed);
-                                        let bars = map_spectrum_bands(
-                                            &raw_db,
-                                            OUTPUT_SPECTRUM_BARS,
-                                            sr,
-                                        );
-                                        let _ = evt_tx.send(AudioBackendEvent::Spectrum(bars));
-                                    }
+                MessageView::Element(el)
+                    if ctx.spectrum_enabled.load(Ordering::Relaxed)
+                        && !ctx.user_paused.load(Ordering::Relaxed) =>
+                {
+                    if let Some(structure) = el.structure() {
+                        if structure.name() == "spectrum" {
+                            if ctx.volume_muted.load(Ordering::Relaxed) {
+                                let _ = ctx.evt_tx.send(AudioBackendEvent::Spectrum(vec![
+                                    0.0;
+                                    OUTPUT_SPECTRUM_BARS
+                                ]));
+                            } else {
+                                let comp_db = f32::from_bits(
+                                    ctx.volume_gain_db_bits.load(Ordering::Relaxed),
+                                );
+                                let raw_db = extract_spectrum_magnitudes(structure, comp_db);
+                                if !raw_db.is_empty() {
+                                    let sr = ctx.sample_rate_hz.load(Ordering::Relaxed);
+                                    let bars =
+                                        map_spectrum_bands(&raw_db, OUTPUT_SPECTRUM_BARS, sr);
+                                    let _ = ctx.evt_tx.send(AudioBackendEvent::Spectrum(bars));
                                 }
                             }
                         }
@@ -439,20 +514,23 @@ fn run_bus_loop(
             }
         }
 
-        // 每 100ms 轮询一次精确音频时钟位置，保证逐字歌词同步顺滑；
-        // seek 进行中暂停上报旧时钟位置，避免进度条来回回弹
-        if last_pos_poll.elapsed() >= Duration::from_millis(100) {
+        // 仅在真正播放中每 100ms 轮询一次音频时钟位置；暂停或空闲时零位置轮询与 IPC 广播
+        if !ctx.user_paused.load(Ordering::Relaxed)
+            && ctx.track_ready_emitted.load(Ordering::Relaxed)
+            && last_pos_poll.elapsed() >= Duration::from_millis(100)
+        {
             last_pos_poll = Instant::now();
-            let is_seeking = if seeking.load(Ordering::Relaxed) {
-                let expired = seek_started_at
+            let is_seeking = if ctx.seeking.load(Ordering::Relaxed) {
+                let expired = ctx
+                    .seek_started_at
                     .lock()
                     .ok()
                     .and_then(|g| *g)
                     .map(|t| t.elapsed() > Duration::from_secs(3))
                     .unwrap_or(true);
                 if expired {
-                    seeking.store(false, Ordering::SeqCst);
-                    if let Ok(mut guard) = seek_started_at.lock() {
+                    ctx.seeking.store(false, Ordering::SeqCst);
+                    if let Ok(mut guard) = ctx.seek_started_at.lock() {
                         *guard = None;
                     }
                     false
@@ -464,27 +542,34 @@ fn run_bus_loop(
             };
 
             if !is_seeking {
-                let (_, state, _) = playbin.state(gst::ClockTime::ZERO);
-                if matches!(state, gst::State::Playing | gst::State::Paused)
-                    && track_ready_emitted.load(Ordering::Relaxed)
-                {
-                    if let Some(pos) = playbin.query_position::<gst::ClockTime>() {
+                let (_, state, _) = ctx.playbin.state(gst::ClockTime::ZERO);
+                if state == gst::State::Playing {
+                    if let Some(pos) = ctx.playbin.query_position::<gst::ClockTime>() {
                         let secs = pos.nseconds() as f64 / 1_000_000_000.0;
-                        if secs.is_finite() && secs >= 0.0 {
-                            let _ = evt_tx.send(AudioBackendEvent::TimePos(secs));
+                        let cur_seq = ctx.active_seq.load(Ordering::SeqCst);
+                        let changed = match last_emitted_pos {
+                            Some((prev_seq, prev_secs)) => {
+                                prev_seq != cur_seq || (secs - prev_secs).abs() >= 0.01
+                            }
+                            None => true,
+                        };
+                        if secs.is_finite() && secs >= 0.0 && changed {
+                            last_emitted_pos = Some((cur_seq, secs));
+                            let _ = ctx.evt_tx.send(AudioBackendEvent::TimePos(cur_seq, secs));
                         }
                     }
                 }
             }
         }
+
         // 检查 downloadbuffer 是否已完整落盘（0%..99%+ 连续区间），完成后通知上层离线提取全曲响度波形
-        if !download_emitted.load(Ordering::Relaxed)
-            && track_ready_emitted.load(Ordering::Relaxed)
+        if !ctx.download_emitted.load(Ordering::Relaxed)
+            && ctx.track_ready_emitted.load(Ordering::Relaxed)
             && last_dl_poll.elapsed() >= Duration::from_millis(250)
         {
             last_dl_poll = Instant::now();
             let mut q = gst::query::Buffering::new(gst::Format::Percent);
-            if playbin.query(&mut q) {
+            if ctx.playbin.query(&mut q) {
                 let complete = q.ranges().iter().any(|(start, stop)| {
                     matches!(
                         (start, stop),
@@ -495,15 +580,28 @@ fn run_bus_loop(
                     )
                 });
                 if complete {
-                    let temp_loc = download_buffer
+                    let temp_loc = ctx
+                        .download_buffer
                         .lock()
                         .ok()
                         .and_then(|g| g.as_ref().cloned())
-                        .and_then(|dl| dl.property::<Option<String>>("temp-location"));
+                        .and_then(|dl| {
+                            if dl.has_property("temp-location", None) {
+                                dl.property_value("temp-location")
+                                    .get::<Option<String>>()
+                                    .ok()
+                                    .flatten()
+                            } else {
+                                None
+                            }
+                        });
                     if let Some(loc) = temp_loc {
                         let path = PathBuf::from(loc);
-                        if path.exists() && !download_emitted.swap(true, Ordering::SeqCst) {
-                            let _ = evt_tx.send(AudioBackendEvent::DownloadCompleted(path));
+                        let cur_seq = ctx.active_seq.load(Ordering::SeqCst);
+                        if path.exists() && !ctx.download_emitted.swap(true, Ordering::SeqCst) {
+                            let _ = ctx
+                                .evt_tx
+                                .send(AudioBackendEvent::DownloadCompleted(cur_seq, path));
                         }
                     }
                 }
@@ -515,16 +613,22 @@ fn run_bus_loop(
 }
 
 impl AudioBackend for GStreamerBackend {
-    fn load_url(&self, url: &str) -> Result<(), AppError> {
+    fn load_url(&self, url: &str, seq: u64) -> Result<(), AppError> {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return Err(AppError::InvalidInput(
                 "仅允许播放 HTTP/HTTPS 音频流".to_string(),
             ));
         }
 
-        // 串行化 playbin3 状态切换，并先归零至 Null 彻底清空旧总线错误与 downloadbuffer/typefind 残态，
-        // 避免并发 load_url 或残留错误引发 StateChangeError 与 souphttpsrc 雪崩。
+        // 串行化 playbin3 状态切换，并拒绝过期的并发切歌请求，先归零至 Null 彻底清空旧总线残态
         let _state_guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutdown_flag.load(Ordering::SeqCst)
+            || seq < self.active_seq.load(Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        self.active_seq.store(seq, Ordering::SeqCst);
+
         let _ = self.playbin.set_state(gst::State::Null);
         let _ = self.playbin.state(Some(gst::ClockTime::from_mseconds(200)));
 
@@ -539,6 +643,7 @@ impl AudioBackend for GStreamerBackend {
             *guard = None;
         }
         self.user_paused.store(false, Ordering::SeqCst);
+        self.apply_spectrum_gate();
 
         let host_hint = url
             .split("://")
@@ -549,7 +654,7 @@ impl AudioBackend for GStreamerBackend {
         let effective_uri = crate::storage::cover_cache::audio_proxy_url(url)
             .unwrap_or_else(|| url.to_string());
         let via_proxy = effective_uri.starts_with("http://127.0.0.1:");
-        info!("GStreamer 加载音频流: host={host_hint}, local_proxy={via_proxy}");
+        info!("GStreamer 加载音频流: seq={seq}, host={host_hint}, local_proxy={via_proxy}");
 
         self.playbin.set_property("uri", &effective_uri);
         self.playbin
@@ -561,6 +666,7 @@ impl AudioBackend for GStreamerBackend {
     fn set_pause(&self, paused: bool) -> Result<(), AppError> {
         let _state_guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.user_paused.store(paused, Ordering::SeqCst);
+        self.apply_spectrum_gate();
         if !paused && self.buffering_active.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -576,8 +682,11 @@ impl AudioBackend for GStreamerBackend {
     }
 
     fn seek_absolute(&self, position_secs: f64) -> Result<(), AppError> {
+        if !position_secs.is_finite() || position_secs < 0.0 {
+            return Err(AppError::InvalidInput("无效的跳转时间位置".to_string()));
+        }
         let _state_guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let ns = (position_secs.max(0.0) * 1_000_000_000.0) as u64;
+        let ns = (position_secs.min(86_400.0) * 1_000_000_000.0) as u64;
         self.seeking.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.seek_started_at.lock() {
             *guard = Some(Instant::now());
@@ -624,14 +733,13 @@ impl AudioBackend for GStreamerBackend {
 
     fn set_spectrum_enabled(&self, enabled: bool) -> Result<(), AppError> {
         self.spectrum_enabled.store(enabled, Ordering::SeqCst);
-        if let Some(ref spec) = self.spectrum {
-            spec.set_property("post-messages", enabled);
-        }
+        self.apply_spectrum_gate();
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
         let _state_guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.active_seq.fetch_add(1, Ordering::SeqCst);
         self.buffering_active.store(false, Ordering::SeqCst);
         self.seeking.store(false, Ordering::SeqCst);
         if let Ok(mut guard) = self.seek_started_at.lock() {
@@ -643,12 +751,14 @@ impl AudioBackend for GStreamerBackend {
             *guard = None;
         }
         self.user_paused.store(true, Ordering::SeqCst);
+        self.apply_spectrum_gate();
         let _ = self.playbin.set_state(gst::State::Null);
         Ok(())
     }
 
     fn shutdown(&self) {
         self.shutdown_flag.store(true, Ordering::SeqCst);
+        self.apply_spectrum_gate();
         {
             let _state_guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = self.playbin.set_state(gst::State::Null);
@@ -701,8 +811,11 @@ fn extract_spectrum_magnitudes(structure: &gst::StructureRef, volume_comp_db: f3
     Vec::new()
 }
 
-/// 将 GStreamer 线性 FFT 频段（dB）按真实采样率映射到人耳核心音乐频段（40Hz ~ 10kHz），
-/// 做粉红噪声高频倾斜补偿与软削峰（tanh），避免 Hi-Res 96kHz 歌曲右侧落入超声空白区或左侧削顶成平墙。
+/// 将 GStreamer 线性 FFT 频段（dB）按真实采样率映射到网易云同款线性低中频窗（20Hz ~ 2350Hz）：
+/// 1. dB 还原为线性幅值，避免对数压缩抹平静默与强拍反差；
+/// 2. 在线性频轴上采样（使人声/乐器泛音列等距排布成多座独立山峰）；
+/// 3. 削峰前做宽核高斯空间柔化（sigma ≈ 3.5 根柱），将尖锐泛音融成圆润连绵的钟形山坡；
+/// 4. 应用近线性幂次响应（A^0.92）与校准增益，自然限幅至 [0, 1]。
 pub fn map_spectrum_bands(
     magnitudes_db: &[f32],
     out_bars: usize,
@@ -714,84 +827,122 @@ pub fn map_spectrum_bands(
 
     let n = magnitudes_db.len();
     let nyquist = (sample_rate_hz.max(8_000) as f32) * 0.5;
-    let min_hz = 40.0_f32;
-    let max_hz = 10_000.0_f32.min(nyquist * 0.85).max(min_hz * 2.0);
-    let min_bin = ((min_hz / nyquist) * (n - 1) as f32).clamp(0.0, (n - 1) as f32);
-    let max_bin = ((max_hz / nyquist) * (n - 1) as f32)
-        .max(min_bin + 1.0)
-        .min((n - 1) as f32);
+    let min_hz = 20.0_f32;
+    let max_hz = 2_350.0_f32.min(nyquist * 0.85).max(min_hz * 2.0);
+    let thresh_db = SPECTRUM_THRESHOLD_DB as f32 + 0.5;
 
-    // 宽动态窗口（-58 dB ~ -4 dB）保留充足峰值余量，防止高响度低音顶死成一字平墙
-    let floor_db = -58.0_f32;
-    let ceil_db = -4.0_f32;
-    let span_db = (ceil_db - floor_db).max(1.0);
+    let bin_to_linear = |idx: usize| -> f32 {
+        let db = magnitudes_db[idx];
+        if !db.is_finite() || db <= thresh_db {
+            0.0
+        } else {
+            10.0_f32.powf(db.clamp(SPECTRUM_THRESHOLD_DB as f32, 0.0) / 20.0)
+        }
+    };
 
-    let sample_interp_db = |pos: f32| -> f32 {
+    let sample_interp_linear = |pos: f32| -> f32 {
         let clamped = pos.clamp(0.0, (n - 1) as f32);
         let i0 = clamped.floor() as usize;
         let i1 = (i0 + 1).min(n - 1);
         let frac = clamped - i0 as f32;
-        let a = magnitudes_db[i0];
-        let b = magnitudes_db[i1];
-        let va = if a.is_finite() { a } else { floor_db };
-        let vb = if b.is_finite() { b } else { floor_db };
-        va * (1.0 - frac) + vb * frac
+        bin_to_linear(i0) * (1.0 - frac) + bin_to_linear(i1) * frac
     };
 
-    let mut out = Vec::with_capacity(out_bars);
+    let min_bin = ((min_hz / nyquist) * (n - 1) as f32).clamp(0.0, (n - 1) as f32);
+    let max_bin = ((max_hz / nyquist) * (n - 1) as f32)
+        .max(min_bin + 1.0)
+        .min((n - 1) as f32);
+    let bin_step = if out_bars > 1 {
+        (max_bin - min_bin) / (out_bars - 1) as f32
+    } else {
+        0.0
+    };
+
+    let mut raw_linear = Vec::with_capacity(out_bars);
     for i in 0..out_bars {
-        let t0 = i as f32 / out_bars as f32;
-        let t1 = (i + 1) as f32 / out_bars as f32;
-        let tc = 0.5 * (t0 + t1);
-
-        // 对数频率映射：55Hz ~ 8kHz（涵盖鼓点、贝斯、人声、吉他、钢琴、弦乐与军鼓高频泛音）
-        let ratio = (max_bin / min_bin.max(0.25)).max(1.0);
-        let base = min_bin.max(0.25);
-        let f0 = base * ratio.powf(t0);
-        let f1 = base * ratio.powf(t1);
-
-        let chosen_db = if f1 - f0 < 1.25 {
-            sample_interp_db(0.5 * (f0 + f1))
+        let u = if out_bars > 1 {
+            i as f32 / (out_bars - 1) as f32
         } else {
-            let start = (f0.floor() as usize).clamp(0, n - 1);
-            let end = (f1.ceil() as usize).clamp(start + 1, n);
-            let mut peak_db = SPECTRUM_THRESHOLD_DB as f32;
-            let mut avg_db = 0.0_f32;
+            0.5
+        };
+        let center_bin = min_bin + (max_bin - min_bin) * u;
+        let amp = if bin_step <= 1.25 {
+            sample_interp_linear(center_bin)
+        } else {
+            let half = 0.5 * bin_step;
+            let start = ((center_bin - half).floor() as usize).clamp(0, n - 1);
+            let end = ((center_bin + half).ceil() as usize).clamp(start + 1, n);
+            let mut sum_sq = 0.0_f32;
             let mut count = 0usize;
-            for &db in &magnitudes_db[start..end] {
-                if db.is_finite() {
-                    if db > peak_db {
-                        peak_db = db;
-                    }
-                    avg_db += db;
-                    count += 1;
-                }
+            for idx in start..end {
+                let a = bin_to_linear(idx);
+                sum_sq += a * a;
+                count += 1;
             }
             if count > 0 {
-                peak_db * 0.55 + (avg_db / count as f32) * 0.45
+                (sum_sq / count as f32).sqrt()
             } else {
-                floor_db
+                0.0
             }
         };
-
-        // 粉红噪声听觉斜率补偿（每倍频程音乐自然衰减约 3~5dB，高频侧最高补偿 +14dB，避免高频死寂）
-        let compensated_db = if chosen_db <= SPECTRUM_THRESHOLD_DB as f32 + 0.5 {
-            floor_db
-        } else {
-            chosen_db + tc * 14.0
-        };
-
-        let norm = ((compensated_db - floor_db) / span_db).clamp(0.0, 1.25);
-        // 软削峰曲线（tanh），保证强鼓点仍保留圆润峰顶而非削成一条平线
-        let shaped = if norm <= 0.0 {
-            0.0
-        } else {
-            (norm.powf(1.25) * 1.12).tanh().clamp(0.0, 1.0)
-        };
-        out.push(shaped);
+        raw_linear.push(amp);
     }
 
-    out
+    // 宽核高斯空间平滑（96 柱热路径复用静态预计算核，零每帧 exp() 与堆分配）
+    let sigma = (out_bars as f32 * 0.036).clamp(0.0, 4.5);
+    let smoothed = if sigma >= 0.45 && out_bars >= 8 {
+        let build_kernel = |sig: f32| -> Vec<f32> {
+            let rad = (sig * 3.0).ceil() as isize;
+            let inv_2sig2 = 1.0 / (2.0 * sig * sig);
+            let mut k = Vec::with_capacity((rad * 2 + 1) as usize);
+            let mut k_sum = 0.0_f32;
+            for d in -rad..=rad {
+                let w = (-((d * d) as f32) * inv_2sig2).exp();
+                k.push(w);
+                k_sum += w;
+            }
+            for w in &mut k {
+                *w /= k_sum;
+            }
+            k
+        };
+
+        let owned_kernel;
+        let kernel: &[f32] = if out_bars == OUTPUT_SPECTRUM_BARS {
+            DEFAULT_GAUSS_KERNEL.get_or_init(|| build_kernel(sigma))
+        } else {
+            owned_kernel = build_kernel(sigma);
+            &owned_kernel
+        };
+        let radius = (kernel.len() / 2) as isize;
+
+        let mut buf = vec![0.0_f32; out_bars];
+        for (i, slot) in buf.iter_mut().enumerate() {
+            let mut acc = 0.0_f32;
+            for (ki, &w) in kernel.iter().enumerate() {
+                let j = i as isize + (ki as isize - radius);
+                if j >= 0 && (j as usize) < out_bars {
+                    acc += raw_linear[j as usize] * w;
+                }
+            }
+            *slot = acc;
+        }
+        buf
+    } else {
+        raw_linear
+    };
+
+    // 近线性幅值响应（校准自 2048 点 Hann 窗 FFT 实测流行/电音动态范围），强峰自然触顶
+    smoothed
+        .into_iter()
+        .map(|a| {
+            if a <= 1e-6 || !a.is_finite() {
+                0.0
+            } else {
+                (a.powf(0.92) * 42.0).clamp(0.0, 1.0)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -800,22 +951,50 @@ mod tests {
 
     #[test]
     fn test_map_spectrum_bands_silence_and_loudness() {
-        let silence = vec![-96.0_f32; 512];
-        let bars = map_spectrum_bands(&silence, 64, 44_100);
-        assert_eq!(bars.len(), 64);
+        let silence = vec![-96.0_f32; 1024];
+        let bars = map_spectrum_bands(&silence, 96, 44_100);
+        assert_eq!(bars.len(), 96);
         assert!(bars.iter().all(|&v| v == 0.0));
 
-        let loud = vec![-6.0_f32; 512];
-        let loud_bars = map_spectrum_bands(&loud, 64, 96_000);
-        assert_eq!(loud_bars.len(), 64);
+        let loud = vec![-6.0_f32; 1024];
+        let loud_bars = map_spectrum_bands(&loud, 96, 96_000);
+        assert_eq!(loud_bars.len(), 96);
         assert!(loud_bars.iter().all(|&v| v > 0.75 && v <= 1.0));
+    }
+
+    #[test]
+    fn test_map_spectrum_bands_linear_low_mid_frequency_placement() {
+        // 48kHz / 1024 bands -> 23.4375 Hz/bin; 440Hz ≈ bin 19, 1760Hz ≈ bin 75
+        let mut mags = vec![-96.0_f32; 1024];
+        mags[19] = -18.0;
+        let bars_440 = map_spectrum_bands(&mags, 96, 48_000);
+        let peak_440 = bars_440
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .unwrap();
+        // (440 - 20) / (2350 - 20) * 95 ≈ 17.1
+        assert!((14..=21).contains(&peak_440), "440Hz peak at {peak_440}");
+
+        let mut mags_hi = vec![-96.0_f32; 1024];
+        mags_hi[75] = -18.0;
+        let bars_1760 = map_spectrum_bands(&mags_hi, 96, 48_000);
+        let peak_1760 = bars_1760
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+            .unwrap();
+        // (1760 - 20) / (2350 - 20) * 95 ≈ 70.9
+        assert!((67..=75).contains(&peak_1760), "1760Hz peak at {peak_1760}");
     }
 
     #[test]
     fn test_gstreamer_spectrum_element_extracts_real_magnitudes() {
         ensure_gst_init().expect("gst init");
         let pipe = gst::parse::launch(
-            "audiotestsrc num-buffers=40 wave=sine freq=440 volume=0.5 ! audio/x-raw,rate=44100,channels=2 ! audioconvert ! spectrum bands=512 threshold=-96 interval=25000000 post-messages=true message-magnitude=true ! fakesink sync=false",
+            "audiotestsrc num-buffers=40 wave=sine freq=440 volume=0.5 ! audio/x-raw,rate=44100,channels=2 ! audioconvert ! spectrum bands=1024 threshold=-96 interval=25000000 post-messages=true message-magnitude=true ! fakesink sync=false",
         )
         .expect("构建 spectrum 测试管道失败");
         pipe.set_state(gst::State::Playing).unwrap();
@@ -869,7 +1048,9 @@ mod tests {
         backend.set_volume(75).expect("设置音量应成功");
         backend.set_spectrum_enabled(true).expect("开启频谱应成功");
         backend.set_spectrum_enabled(false).expect("关闭频谱应成功");
-        assert!(backend.load_url("file:///etc/passwd").is_err());
+        assert!(backend.load_url("file:///etc/passwd", 1).is_err());
+        assert!(backend.seek_absolute(f64::INFINITY).is_err());
+        assert!(backend.seek_absolute(f64::NAN).is_err());
         backend.shutdown();
     }
 

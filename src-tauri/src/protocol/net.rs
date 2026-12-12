@@ -1,17 +1,18 @@
 use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use reqwest::Client;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info};
 
 use crate::error::AppError;
 
-const PROBE_CACHE_TTL: Duration = Duration::from_secs(3);
-const TOPOLOGY_CHECK_TTL: Duration = Duration::from_millis(300);
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(20);
+const TOPOLOGY_CHECK_TTL: Duration = Duration::from_millis(1500);
 const PROXY_TCP_PROBE_TIMEOUT: Duration = Duration::from_millis(180);
 const CLOUDLITE_UA: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 CloudLite/0.1";
@@ -51,16 +52,28 @@ struct CachedTopology {
 }
 
 static PROBE_CACHE: OnceLock<RwLock<Option<CachedProbe>>> = OnceLock::new();
+static PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TOPOLOGY_CACHE: OnceLock<RwLock<Option<CachedTopology>>> = OnceLock::new();
+static TOPOLOGY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static CLIENT_POOL: OnceLock<RwLock<HashMap<(ClientRole, TransportKind), Client>>> =
     OnceLock::new();
+#[cfg(target_os = "linux")]
+static GSETTINGS_AVAILABLE: AtomicBool = AtomicBool::new(true);
 
 fn probe_cache() -> &'static RwLock<Option<CachedProbe>> {
     PROBE_CACHE.get_or_init(|| RwLock::new(None))
 }
 
+fn probe_lock() -> &'static Mutex<()> {
+    PROBE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn topology_cache() -> &'static RwLock<Option<CachedTopology>> {
     TOPOLOGY_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn topology_lock() -> &'static Mutex<()> {
+    TOPOLOGY_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn client_pool() -> &'static RwLock<HashMap<(ClientRole, TransportKind), Client>> {
@@ -119,7 +132,19 @@ pub async fn sync_network_topology(force: bool) -> bool {
         }
     }
 
-    let fp = read_network_topology_fingerprint();
+    let _singleflight = topology_lock().lock().await;
+    if !force {
+        let guard = topology_cache().read().await;
+        if let Some(ref cached) = *guard {
+            if cached.checked_at.elapsed() < TOPOLOGY_CHECK_TTL {
+                return false;
+            }
+        }
+    }
+
+    let fp = tokio::task::spawn_blocking(read_network_topology_fingerprint)
+        .await
+        .unwrap_or_default();
     let changed = {
         let mut guard = topology_cache().write().await;
         let was_different = guard
@@ -197,40 +222,45 @@ fn env_proxy_candidates() -> Vec<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn gsettings_get(schema: &str, key: &str) -> Option<String> {
-    let out = std::process::Command::new("gsettings")
-        .args(["get", schema, key])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
-}
+fn parse_gnome_proxy_recursive(stdout: &str) -> Vec<String> {
+    let mut mode = String::new();
+    let mut https_host = String::new();
+    let mut https_port: u16 = 0;
+    let mut http_host = String::new();
+    let mut http_port: u16 = 0;
 
-#[cfg(target_os = "linux")]
-fn gnome_proxy_candidates_blocking() -> Vec<String> {
-    let mut out = Vec::new();
-    let mode = gsettings_get("org.gnome.system.proxy", "mode")
-        .map(|s| s.trim_matches('\'').to_string())
-        .unwrap_or_default();
+    for line in stdout.lines() {
+        let mut parts = line.splitn(3, ' ');
+        let Some(schema) = parts.next() else { continue };
+        let Some(key) = parts.next() else { continue };
+        let Some(val) = parts.next() else { continue };
+        let val = val.trim();
+        match (schema, key) {
+            ("org.gnome.system.proxy", "mode") => {
+                mode = val.trim_matches('\'').to_string();
+            }
+            ("org.gnome.system.proxy.https", "host") => {
+                https_host = val.trim_matches('\'').trim().to_string();
+            }
+            ("org.gnome.system.proxy.https", "port") => {
+                https_port = val.parse::<u16>().unwrap_or(0);
+            }
+            ("org.gnome.system.proxy.http", "host") => {
+                http_host = val.trim_matches('\'').trim().to_string();
+            }
+            ("org.gnome.system.proxy.http", "port") => {
+                http_port = val.parse::<u16>().unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+
     if mode != "manual" {
-        return out;
+        return Vec::new();
     }
 
-    for sub in ["https", "http"] {
-        let schema = format!("org.gnome.system.proxy.{sub}");
-        let host = gsettings_get(&schema, "host")
-            .map(|s| s.trim_matches('\'').trim().to_string())
-            .unwrap_or_default();
-        let port = gsettings_get(&schema, "port")
-            .and_then(|s| s.trim().parse::<u16>().ok())
-            .unwrap_or(0);
+    let mut out = Vec::new();
+    for (host, port) in [(https_host, https_port), (http_host, http_port)] {
         if !host.is_empty() && port > 0 {
             if let Some(norm) = normalize_http_proxy_uri(&format!("http://{host}:{port}")) {
                 if !out.contains(&norm) {
@@ -240,6 +270,31 @@ fn gnome_proxy_candidates_blocking() -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(target_os = "linux")]
+fn gnome_proxy_candidates_blocking() -> Vec<String> {
+    if !GSETTINGS_AVAILABLE.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    // 一次子进程调用读取完整代理子树，替代原先最多 5 次连续 fork/exec
+    let out = match std::process::Command::new("gsettings")
+        .args(["list-recursively", "org.gnome.system.proxy"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GSETTINGS_AVAILABLE.store(false, Ordering::Relaxed);
+            }
+            return Vec::new();
+        }
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_gnome_proxy_recursive(&stdout)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -294,8 +349,18 @@ async fn probe_live_proxy_now() -> Option<String> {
     None
 }
 
-/// 返回当前真正可连通（端口存活）的系统/环境代理地址；结果短缓存 3 秒，兼顾实时切换与零延迟。
+/// 返回当前真正可连通（端口存活）的系统/环境代理地址；结果缓存 20 秒并做单飞去重，避免并发请求触发惊群。
 pub async fn live_proxy_url() -> Option<String> {
+    {
+        let guard = probe_cache().read().await;
+        if let Some(ref cached) = *guard {
+            if cached.checked_at.elapsed() < PROBE_CACHE_TTL {
+                return cached.live_proxy.clone();
+            }
+        }
+    }
+
+    let _singleflight = probe_lock().lock().await;
     {
         let guard = probe_cache().read().await;
         if let Some(ref cached) = *guard {
@@ -329,7 +394,7 @@ pub fn build_client(role: ClientRole, kind: &TransportKind) -> Result<Client, Ap
             .read_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(16)
+            .pool_max_idle_per_host(6)
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(10))
             .tcp_keepalive_interval(Some(Duration::from_secs(5))),
@@ -338,7 +403,7 @@ pub fn build_client(role: ClientRole, kind: &TransportKind) -> Result<Client, Ap
             .read_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(16)
+            .pool_max_idle_per_host(6)
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(10))
             .tcp_keepalive_interval(Some(Duration::from_secs(5)))
@@ -348,7 +413,7 @@ pub fn build_client(role: ClientRole, kind: &TransportKind) -> Result<Client, Ap
             .connect_timeout(Duration::from_secs(3))
             .read_timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(20))
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(4)
             .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(10))
             .tcp_keepalive_interval(Some(Duration::from_secs(5)))
@@ -382,6 +447,10 @@ pub async fn get_client(role: ClientRole, kind: &TransportKind) -> Result<Client
     }
     let fresh = build_client(role, kind)?;
     let mut pool = client_pool().write().await;
+    // 切换代理地址时清理同 role 下旧的 Proxy Client，避免长期运行积累僵尸连接池
+    if matches!(kind, TransportKind::Proxy(_)) {
+        pool.retain(|(r, k), _| !(*r == role && matches!(k, TransportKind::Proxy(_)) && k != kind));
+    }
     pool.insert(key, fresh.clone());
     Ok(fresh)
 }
@@ -409,17 +478,6 @@ pub async fn ordered_transport_kinds() -> Vec<TransportKind> {
     }
 }
 
-pub async fn ordered_transports(role: ClientRole) -> Vec<(TransportKind, Client)> {
-    let kinds = ordered_transport_kinds().await;
-    let mut out = Vec::with_capacity(kinds.len());
-    for kind in kinds {
-        if let Ok(client) = get_client(role, &kind).await {
-            out.push((kind, client));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +494,32 @@ mod tests {
         );
         assert_eq!(normalize_http_proxy_uri("socks5://127.0.0.1:7890"), None);
         assert_eq!(normalize_http_proxy_uri(""), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_parse_gnome_proxy_recursive() {
+        let manual_out = "\
+org.gnome.system.proxy mode 'manual'
+org.gnome.system.proxy.http host '127.0.0.1'
+org.gnome.system.proxy.http port 7890
+org.gnome.system.proxy.https host '127.0.0.1'
+org.gnome.system.proxy.https port 7891
+";
+        let res = parse_gnome_proxy_recursive(manual_out);
+        assert_eq!(
+            res,
+            vec![
+                "http://127.0.0.1:7891/".to_string(),
+                "http://127.0.0.1:7890/".to_string(),
+            ]
+        );
+
+        let none_out = "\
+org.gnome.system.proxy mode 'none'
+org.gnome.system.proxy.http host '127.0.0.1'
+org.gnome.system.proxy.http port 7890
+";
+        assert!(parse_gnome_proxy_recursive(none_out).is_empty());
     }
 }
