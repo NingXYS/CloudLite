@@ -43,16 +43,16 @@
 ## ✨ 特性亮点
 
 ### 🎧 Linux 原生 GStreamer 音频引擎
-- **零外部播放器依赖**：基于 `gstreamer-rs` 进程内驱动 `playbin3`（`audioconvert ! spectrum ! autoaudiosink`），原生适配 PipeWire / PulseAudio 及蓝牙音频设备，无需额外安装外部命令行播放器。
+- **零外部播放器依赖**：基于 `gstreamer-rs` 进程内驱动 `playbin3`（`audioconvert ! tee -> autoaudiosink / valve ! spectrum`），原生适配 PipeWire / PulseAudio 及蓝牙音频设备，无需额外安装外部命令行播放器；关闭播放页或隐藏至托盘时通过 `valve` 自动截断频谱旁路，实现零 FFT CPU 开销。
 - **渐进式本地缓存与极速 Seek**：开启 `downloadbuffer` 渐进式下载缓存并调优 HTTP 缓冲阈值，已缓存区间拖动进度毫秒级瞬时响应；拖动加载期间播控状态保持稳定不闪烁。
 - **多档高品质音频**：支持 **标准 (128k)**、**极高 (320k)**、**无损 FLAC**、**Hi-Res (24bit)**、**沉浸环绕声** 等多档音质切换，自动音质降级兜底，并通过 GStreamer caps 实时上报真实输出采样率。
-- **512 频段真实实时 FFT 频谱与全曲响度山峰波形**：播放页按需启停 512 频段实时频谱，并基于本地 `downloadbuffer` 离线提取全曲真实 RMS 响度包络与副歌高潮标记，缓存复用零重复下载。
+- **1024 频段实时 FFT 线性频谱与副歌高潮标记**：播放页按需启停 1024 频段实时频谱（20Hz~2350Hz 线性低中频窗 + 高斯柔化映射至 96 根竖条，同步音频时钟无漂移），并基于本地 `downloadbuffer` 离线提取副歌高潮点，缓存复用零重复下载。
 
 ### 🎨 液态玻璃双主题与沉浸式全屏播放体验
 - **日/夜双模式液态玻璃视觉**：支持浅色 Daylight Luminous Glass 与深色 Midnight Smoked Glass 实时切换，配合轻量封面漫反射氛围底光与虚拟滚动大列表，在 Linux WebKitGTK 下流畅无闪烁。
 - **动态 5 色流体氛围背景**：自动从当前歌曲封面提取 5 色柔彩调色板与主色，结合 WCAG 4.5:1 对比度校准生成 `--np-*` 主题变量，支持「流体动态 / 静态流光 / 柔和模糊」三种背景模式。
 - **官方 `yrc` 逐字动态歌词**：优先拉取网易云官方逐字时间戳歌词（无逐字时无缝降级至 LRC 逐行歌词），支持 60fps 逐字扫光微抬、景深距离虚化、间奏呼吸三点、翻译「译」与罗马音「音」独立开关，点击任意歌词即可精准跳转。
-- **全曲全景“山峰”音波进度条**：84 根细腻竖条呈现单曲真实响度起伏与副歌高潮标记，并融合实时频谱律动，鼓点、人声与旋律跃然眼前。
+- **实时律动音阶条进度条**：96 根细腻竖条随音乐节拍、人声与鼓点纯指数平滑起伏，融合副歌高潮点一键跳转与极低 CPU/GPU 渲染开销。
 - **精致视觉与无闪烁转场**：支持 **大圆角封面 / 深色拟物黑胶唱片** 双形态切换、封面 FLIP 零闪烁飞入/飞出转场动画，以及沉浸式全屏评论面板与极简播控图标。
 
 ### ⚡ 极速加载、网络自适应与本地缓存体系
@@ -117,13 +117,13 @@ flowchart LR
 从 GitHub **Releases** 页面下载最新的 `CloudLite_<version>_amd64.deb` 后，推荐使用 `apt` 安装以自动补全运行依赖：
 
 ```bash
-sudo apt install ./CloudLite_0.1.0_amd64.deb
+sudo apt install ./CloudLite_0.2.0_amd64.deb
 ```
 
 或者使用 `dpkg` 搭配依赖修复：
 
 ```bash
-sudo dpkg -i CloudLite_0.1.0_amd64.deb
+sudo dpkg -i CloudLite_0.2.0_amd64.deb
 sudo apt -f install
 ```
 
