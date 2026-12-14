@@ -548,11 +548,49 @@
     );
 }
 
+/* ==================== WebKitGTK + NVIDIA 稳态合成层护栏 ==================== */
+/* 实测结论（Linux X11 + NVIDIA + WebKitGTK 2.50）：
+   1. 禁用 DMABUF/GBM 虽能止闪，但会退回 SHM 软件拷贝导致整页卡顿；
+   2. 必须保留默认 DMABUF/GBM 硬件加速，通过“外层阴影与圆角裁切解耦 + 最小稳态合成层”
+      避免悬停瞬间动态创建/销毁 GPU 图层及逐帧 CPU 重绘 box-shadow 引发的闪屏。
+   ⚠️ 回归禁区：禁止为“省显存”删除下列护栏类，也禁止在含 CoverImage 的圆角裁切容器上
+      重新添加 transform / box-shadow 悬停过渡动画（由 scripts/check-webkit-guard.mjs 校验）。 */
+
+.webkit-stable-media-card {
+  isolation: isolate;
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.webkit-stable-media-img {
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.webkit-stable-slide-panel {
+  --cl-slide-rest: 76px;
+  transform: translate3d(0, var(--cl-slide-rest), 0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.webkit-stable-slide-panel-hero {
+  --cl-slide-rest: 74px;
+}
+
+.group:hover .webkit-stable-slide-panel {
+  transform: translate3d(0, 0, 0);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .np-lyric-row,
   .np-word-sweep,
   .animate-orb-a,
-  .animate-orb-b {
+  .animate-orb-b,
+  .webkit-stable-slide-panel {
     transition: none !important;
     animation: none !important;
   }

@@ -1,6 +1,6 @@
 [package]
 name = "cloudlite"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lightweight modern NetEase Cloud Music desktop client for Linux"
 authors = ["CloudLite"]
 edition = "2021"

@@ -1,11 +1,12 @@
 {
   "name": "cloudlite",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "check:webkit": "node scripts/check-webkit-guard.mjs",
+    "build": "npm run check:webkit && tsc && vite build",
     "tauri": "tauri"
   },
   "dependencies": {

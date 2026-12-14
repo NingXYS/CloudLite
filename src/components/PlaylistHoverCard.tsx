@@ -62,11 +62,11 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
     <div
       onClick={() => onOpen(playlistId)}
       onMouseEnter={handleMouseEnter}
-      className="group relative aspect-square w-full cursor-pointer"
+      className="group relative aspect-square w-full cursor-pointer rounded-[20px] shadow-[0_6px_20px_rgba(15,23,42,0.08)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.36)]"
     >
       <div
         style={{ backgroundColor: mood.solid }}
-        className="relative isolate h-full w-full overflow-hidden rounded-[20px] text-left ring-1 ring-white/50 shadow-[0_6px_20px_rgba(15,23,42,0.08)] transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(15,23,42,0.16)] dark:ring-white/12 dark:shadow-[0_8px_24px_rgba(0,0,0,0.36)]"
+        className="webkit-stable-media-card relative h-full w-full overflow-hidden rounded-[20px] text-left ring-1 ring-white/50 dark:ring-white/12"
       >
         <CoverImage
           src={coverUrl}
@@ -74,7 +74,7 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
           alt={name}
           loading="eager"
           decoding="auto"
-          className="h-full w-full object-cover"
+          className="webkit-stable-media-img h-full w-full object-cover"
           placeholderClassName="h-full w-full"
           fallbackIcon={<ListMusic className="h-10 w-10 text-zinc-400" />}
         />
@@ -85,10 +85,10 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
           </span>
         )}
 
-        {/* 底部弹起主色渐变面板（纯 GPU translateY 上滑 76px，避免触发布局重排与常驻合成层内存开销） */}
+        {/* 底部弹起主色渐变面板：使用稳态 3D 合成层滑出，底层圆角封面保持绝对静止 */}
         <div
           style={{ backgroundColor: mood.solid }}
-          className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[76px] flex-col justify-end px-3 pt-2 pb-2.5 text-white transition-transform duration-300 group-hover:translate-y-0"
+          className="webkit-stable-slide-panel absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end px-3 pt-2 pb-2.5 text-white"
         >
           {/* 顶部无缝渐变羽化衔接层：仅在悬停上滑时渐显，常态保持壁纸边缘清晰 */}
           <div
@@ -104,13 +104,13 @@ export const PlaylistHoverCard = memo(function PlaylistHoverCard({
             </div>
           </div>
 
-          {/* 前 3 首歌曲预览列表：移入延迟 75ms 渐显，移出 0ms 立即淡出 */}
+          {/* 前 3 首歌曲预览列表：移入延迟 75ms 渐显，移出 0ms 立即淡出；未悬停时不跑骨架屏脉冲动画 */}
           <div className="pointer-events-none mt-2 h-[66px] space-y-0.5 overflow-hidden opacity-0 transition-opacity duration-150 ease-out group-hover:pointer-events-auto group-hover:opacity-100 group-hover:delay-75 group-hover:duration-200">
             {loadingPreview || previewTracks === undefined ? (
               <div className="space-y-1.5 pt-1">
-                <div className="h-3.5 w-4/5 animate-pulse rounded bg-white/15" />
-                <div className="h-3.5 w-3/4 animate-pulse rounded bg-white/12" />
-                <div className="h-3.5 w-2/3 animate-pulse rounded bg-white/10" />
+                <div className="h-3.5 w-4/5 rounded bg-white/15 group-hover:animate-pulse" />
+                <div className="h-3.5 w-3/4 rounded bg-white/12 group-hover:animate-pulse" />
+                <div className="h-3.5 w-2/3 rounded bg-white/10 group-hover:animate-pulse" />
               </div>
             ) : previewTracks.length === 0 ? (
               <div className="pt-1 text-[11px] text-white/60">暂无歌曲</div>

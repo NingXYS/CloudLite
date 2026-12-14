@@ -102,13 +102,17 @@ export function DiscoverView() {
         {/* 每日推荐大卡片 */}
         <div
           onClick={() => void openDailyView()}
-          className="group relative h-48 cursor-pointer"
+          className={`group relative h-48 cursor-pointer rounded-[24px] ${
+            isDark
+              ? "shadow-[0_14px_34px_rgba(0,0,0,0.34)]"
+              : "shadow-[0_10px_28px_rgba(224,45,62,0.08)]"
+          }`}
         >
           <div
-            className={`relative isolate h-full w-full overflow-hidden rounded-[24px] border transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 ${
+            className={`webkit-stable-media-card relative h-full w-full overflow-hidden rounded-[24px] border ${
               isDark
-                ? "border-white/14 bg-gradient-to-br from-[#3C2224]/90 via-[#281A22]/85 to-[#1F1824]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_34px_rgba(0,0,0,0.34)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_18px_40px_rgba(0,0,0,0.44)]"
-                : "border-white/90 bg-gradient-to-br from-[#FFE4DD]/95 via-[#FFF2EE]/90 to-[#FFE6EE]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_10px_28px_rgba(224,45,62,0.08)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_14px_34px_rgba(224,45,62,0.13)]"
+                ? "border-white/14 bg-gradient-to-br from-[#3C2224]/90 via-[#281A22]/85 to-[#1F1824]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                : "border-white/90 bg-gradient-to-br from-[#FFE4DD]/95 via-[#FFF2EE]/90 to-[#FFE6EE]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.95)]"
             }`}
           >
             {dailyCover && (
@@ -116,7 +120,7 @@ export function DiscoverView() {
                 src={dailyCover}
                 size={400}
                 alt="每日推荐"
-                className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-35 transition-[transform,opacity] duration-500 ease-out group-hover:scale-105 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
+                className="webkit-stable-media-img pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-35 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
               />
             )}
 
@@ -133,7 +137,7 @@ export function DiscoverView() {
             {/* 底部弹起内容区 */}
             <div
               style={{ background: dailySlideBg }}
-              className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[74px] flex-col justify-end px-6 pt-3 pb-4 transition-transform duration-300 group-hover:translate-y-0"
+              className="webkit-stable-slide-panel webkit-stable-slide-panel-hero absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end px-6 pt-3 pb-4"
             >
             <div
               style={{ background: dailySlideFeather }}
@@ -211,13 +215,17 @@ export function DiscoverView() {
               void fetchPlaylistPreview(likedPlaylist.id);
             }
           }}
-          className="group relative h-48 cursor-pointer"
+          className={`group relative h-48 cursor-pointer rounded-[24px] ${
+            isDark
+              ? "shadow-[0_14px_34px_rgba(0,0,0,0.34)]"
+              : "shadow-[0_10px_28px_rgba(244,63,94,0.08)]"
+          }`}
         >
           <div
-            className={`relative isolate h-full w-full overflow-hidden rounded-[24px] border transition-[transform,box-shadow] duration-200 group-hover:-translate-y-0.5 ${
+            className={`webkit-stable-media-card relative h-full w-full overflow-hidden rounded-[24px] border ${
               isDark
-                ? "border-white/14 bg-gradient-to-br from-[#3D1D2C]/90 via-[#291926]/85 to-[#1E1929]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_14px_34px_rgba(0,0,0,0.34)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_18px_40px_rgba(0,0,0,0.44)]"
-                : "border-white/90 bg-gradient-to-br from-[#FFE4EC]/95 via-[#FFF3F6]/90 to-[#F7EEFF]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_10px_28px_rgba(244,63,94,0.08)] group-hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_14px_34px_rgba(244,63,94,0.13)]"
+                ? "border-white/14 bg-gradient-to-br from-[#3D1D2C]/90 via-[#291926]/85 to-[#1E1929]/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+                : "border-white/90 bg-gradient-to-br from-[#FFE4EC]/95 via-[#FFF3F6]/90 to-[#F7EEFF]/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.95)]"
             }`}
           >
             {likedPlaylist?.cover_url && (
@@ -225,7 +233,7 @@ export function DiscoverView() {
                 src={likedPlaylist.cover_url}
                 size={400}
                 alt="我喜欢的音乐"
-                className="pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-30 transition-[transform,opacity] duration-500 ease-out group-hover:scale-105 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
+                className="webkit-stable-media-img pointer-events-none absolute right-0 top-0 h-full w-1/2 object-cover opacity-30 [mask-image:linear-gradient(to_left,black_30%,transparent_100%)]"
               />
             )}
 
@@ -239,7 +247,7 @@ export function DiscoverView() {
             {/* 底部弹起内容区 */}
             <div
               style={{ background: likedSlideBg }}
-              className="ease-[cubic-bezier(0.22,1,0.36,1)] absolute inset-x-0 bottom-0 z-20 flex translate-y-[74px] flex-col justify-end px-6 pt-3 pb-4 transition-transform duration-300 group-hover:translate-y-0"
+              className="webkit-stable-slide-panel webkit-stable-slide-panel-hero absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end px-6 pt-3 pb-4"
             >
             <div
               style={{ background: likedSlideFeather }}
@@ -260,9 +268,9 @@ export function DiscoverView() {
             <div className="pointer-events-none mt-2 h-[66px] space-y-0.5 overflow-hidden opacity-0 transition-opacity duration-150 ease-out group-hover:pointer-events-auto group-hover:opacity-100 group-hover:delay-75 group-hover:duration-200">
               {loadingLikedPreview || likedPreviewTracks === undefined ? (
                 <div className="space-y-1.5 pt-1 pr-14">
-                  <div className="h-3.5 w-3/4 animate-pulse rounded bg-[var(--cl-primary-soft)]" />
-                  <div className="h-3.5 w-2/3 animate-pulse rounded bg-[var(--cl-primary-soft)]" />
-                  <div className="h-3.5 w-1/2 animate-pulse rounded bg-[var(--cl-primary-soft)]" />
+                  <div className="h-3.5 w-3/4 rounded bg-[var(--cl-primary-soft)] group-hover:animate-pulse" />
+                  <div className="h-3.5 w-2/3 rounded bg-[var(--cl-primary-soft)] group-hover:animate-pulse" />
+                  <div className="h-3.5 w-1/2 rounded bg-[var(--cl-primary-soft)] group-hover:animate-pulse" />
                 </div>
               ) : likedPreviewTracks.length === 0 ? (
                 <div className="pt-1 text-xs text-[var(--cl-silver)]">暂无红心歌曲</div>

@@ -117,13 +117,13 @@ flowchart LR
 从 GitHub **Releases** 页面下载最新的 `CloudLite_<version>_amd64.deb` 后，推荐使用 `apt` 安装以自动补全运行依赖：
 
 ```bash
-sudo apt install ./CloudLite_0.2.0_amd64.deb
+sudo apt install ./CloudLite_0.2.1_amd64.deb
 ```
 
 或者使用 `dpkg` 搭配依赖修复：
 
 ```bash
-sudo dpkg -i CloudLite_0.2.0_amd64.deb
+sudo dpkg -i CloudLite_0.2.1_amd64.deb
 sudo apt -f install
 ```
 
